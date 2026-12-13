@@ -557,7 +557,6 @@ usuari pessoa leitor interlocutor user reader person
 paciente patient pessoa
 alun estudant crianc student learner kid child
 colaborador funcionari empregad employee staff
-client usuari user
 equipe time setor area departament team department responsave squad
 especialist profissiona human atendente expert professional human agent
 gestor gerent lider supervis chef manager supervisor
@@ -648,7 +647,6 @@ grafic chart figura visual plot
 titulo cabecalh heading title header
 secao bloco parte section topico
 linha line row
-pergunta question
 compar confront contrast compare versus diferenc
 ordem sequenc order
 orden classific organiz prioriz sort rank order group agrup categoriz
@@ -684,12 +682,7 @@ orcament custo verba budget
 crianca infant menor kid child
 """.strip()
 
-
-def _build_groups() -> list[tuple[str, ...]]:
-    return [tuple(dict.fromkeys(line.split())) for line in _SYNONYMS.splitlines()]
-
-
-_GROUPS = _build_groups()
+_GROUPS = [line.split() for line in _SYNONYMS.splitlines()]
 
 # Começam igual e querem dizer outra coisa.
 _FALSE_FRIENDS = (
@@ -701,8 +694,9 @@ _FALSE_FRIENDS = (
 
 def _false_friends(a: str, b: str) -> bool:
     return any(
-        (a.startswith(x) and b.startswith(y) and not b.startswith(x)) or (b.startswith(x) and a.startswith(y) and not a.startswith(x))
+        one.startswith(x) and other.startswith(y) and not other.startswith(x)
         for x, y in _FALSE_FRIENDS
+        for one, other in ((a, b), (b, a))
     )
 
 

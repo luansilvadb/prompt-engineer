@@ -18,8 +18,9 @@ WINDOW = 3
 class ConceptIndex:
     """Vetores com uma posição por unidade; ``coverage`` soma os pesos das palavras encontradas."""
 
-    def __init__(self, units: Sequence[Iterable[str]]):
+    def __init__(self, units: Sequence[Iterable[str]], weights: Mapping[str, float] | None = None):
         self.size = len(units)
+        self.weights = weights or {}
         self._units_with: dict[str, list[int]] = defaultdict(list)
         for position, words in enumerate(units):
             for word in words:
@@ -47,13 +48,11 @@ class ConceptIndex:
         """Quantas das palavras cada unidade tem."""
         return sum((self.hits(w).astype(int) for w in words), np.zeros(self.size, dtype=int))
 
-    def coverage(
-        self, words: Sequence[str], weights: Mapping[str, float], size: int = 1, where: np.ndarray | bool = True
-    ) -> np.ndarray:
+    def coverage(self, words: Sequence[str], size: int = 1, where: np.ndarray | bool = True) -> np.ndarray:
         """Cobertura (0-1) das palavras em cada trecho de ``size`` unidades, contando só as unidades em ``where``."""
-        total = sum(weights.get(w, 1.0) for w in words)
-        found = sum((weights.get(w, 1.0) * spread(self.hits(w) & where, size) for w in words), np.zeros(self.size))
-        return found / total
+        weights = [self.weights.get(w, 1.0) for w in words]
+        hits = (weight * spread(self.hits(w) & where, size) for w, weight in zip(words, weights, strict=True))
+        return sum(hits, np.zeros(self.size)) / sum(weights)
 
 
 def spread(mask: np.ndarray, size: int) -> np.ndarray:
