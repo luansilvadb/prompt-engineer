@@ -14,9 +14,11 @@ except ImportError:
 def clear_semantic_cache():
     import src.evaluators.semantic as sem
     sem._embedder = None
+    sem._embedder_failed = False
     sem._cached_encode.cache_clear()
     yield
     sem._embedder = None
+    sem._embedder_failed = False
     sem._cached_encode.cache_clear()
 
 
@@ -48,6 +50,8 @@ def mock_heavy_evaluators():
     import torch
 
     def mock_encode(text, convert_to_tensor=True):
+        if isinstance(text, list):
+            return torch.stack([mock_encode(item) for item in text])
         h = abs(hash(text))
         vec = torch.zeros(384)
         vec[h % 384] = 1.0

@@ -120,14 +120,14 @@ class TestPostEval:
         assert not approved, "Post-Eval deveria rejeitar mutação que quebra regras críticas"
 
     def test_post_eval_empty_cases_approves(self, optimizer_with_post_eval):
-        """Sem casos de teste → approved=True (warm-up)."""
+        """Sem casos de teste, aprova a mutada que mantém as exigências da original."""
         opt = optimizer_with_post_eval
 
         approved, mean_orig, mean_mut, avg_def_orig, avg_def_mut = opt._run_post_eval(
-            "instruction_original", "instruction_mutada", []
+            "Resuma o texto em três frases.", "Faça um resumo do texto com 3 frases.", []
         )
 
-        assert approved, "Post-Eval deveria aprovar sem casos de teste (warm-up)"
+        assert approved, "Post-Eval deveria aprovar sem casos de teste quando nada se perde"
         assert mean_orig == 0.0
         assert mean_mut == 0.0
 

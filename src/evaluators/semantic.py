@@ -1,11 +1,15 @@
 """Avaliador semântico com cache LRU de embeddings para reduzir recomputação."""
 
+import logging
 from functools import lru_cache
 
 from sentence_transformers import SentenceTransformer, util
 
+logger = logging.getLogger(__name__)
+
 # Global singleton to avoid reloading the model
 _embedder = None
+_embedder_failed = False
 
 
 def get_embedder():
@@ -35,6 +39,25 @@ def _deserialize_embedding(data: bytes):
 
     arr = np.frombuffer(data, dtype=np.float32).copy()
     return torch.from_numpy(arr).unsqueeze(0)
+
+
+def similarities(texts: list[str], passages: list[str]) -> list[list[float]] | None:
+    """Similaridade (cosseno) de cada texto com cada trecho; ``None`` se o modelo não puder ser carregado.
+
+    A falha é lembrada: sem rede, cada nova tentativa de baixar o modelo travaria a busca.
+    """
+    global _embedder_failed
+    if _embedder_failed:
+        return None
+    try:
+        model = get_embedder()
+    except Exception as error:
+        _embedder_failed = True
+        logger.warning("Modelo de embeddings indisponível; comparação só por palavras: %s", error)
+        return None
+    return util.cos_sim(
+        model.encode(texts, convert_to_tensor=True), model.encode(passages, convert_to_tensor=True)
+    ).tolist()
 
 
 def calculate_semantic_penalty(text1: str, text2: str, threshold: float = 0.85) -> float:
