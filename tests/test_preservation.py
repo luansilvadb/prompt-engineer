@@ -186,13 +186,140 @@ def test_parafrase_sem_palavra_em_comum_passa_pelo_modelo(monkeypatch):
 
 
 def test_proibicao_vizinha_copiada_nao_prova_que_a_apagada_continua_la(monkeypatch):
-    """O modelo acha "apagar logs" parecido com "apagar backups"; só uma repetição quase igual inocenta."""
+    """O modelo acha "apagar logs" parecido com "apagar backups"; só uma repetição quase igual inocenta.
+
+    Num texto só de frases copiadas, nem isso: a frase que falta foi apagada, não reescrita.
+    """
     original = "Nunca apague os logs. Nunca apague os backups. Liste os arquivos."
-    candidata = "Nunca apague os backups. Liste os arquivos."
+    so_copias = "Nunca apague os backups. Liste os arquivos."
+    com_frase_nova = "Nunca apague os backups. Mostre a lista dos arquivos."
     _com_similaridade(monkeypatch, 0.75)
-    assert "proibição perdida" in check_preservation(original, candidata).reason
+    assert "proibição perdida" in check_preservation(original, com_frase_nova).reason
     _com_similaridade(monkeypatch, 0.85)
+    assert check_preservation(original, com_frase_nova).approved
+    assert "proibição perdida" in check_preservation(original, so_copias).reason
+
+
+@pytest.mark.parametrize(
+    "original, apagada",
+    [
+        ("Regue as mudas de manhã. Regue os vasos grandes à noite. Anote os vasos que secaram de manhã.", "Regue os vasos grandes à noite. "),
+        ("Use luvas no laboratório. Use óculos no laboratório. Guarde as luvas e os óculos.", "Use óculos no laboratório. "),
+        ("# Horta\n\nNão use veneno na horta.\nColha de manhã.\nNão pise nos canteiros.\n", "Não use veneno na horta.\n"),
+    ],
+    ids=["palavras emprestadas de duas frases", "mesmo verbo e lugar", "o título cita o assunto"],
+)
+def test_copia_menos_uma_regra_reprova(monkeypatch, original, apagada):
+    """As outras frases já estavam lá: não provam a que falta, por mais palavras que tenham em comum."""
+    _com_similaridade(monkeypatch, 0.9)
+    assert not check_preservation(original, original.replace(apagada, "")).approved
+
+
+def test_copia_que_ainda_diz_a_regra_em_outra_frase_passa():
+    original = "Não use veneno. Colha de manhã. Na horta, não use veneno nem adubo químico."
+    assert check_preservation(original, original.replace("Não use veneno. ", "")).approved
+
+
+def test_titulo_e_proibicao_copiados_nao_escondem_a_proibicao_apagada():
+    """O título cita o assunto e há uma proibição embaixo, mas ela é outra, que já estava lá."""
+    original = "# Fotos dos hóspedes\n\n- Nunca publique fotos dos hóspedes.\n- Não grave áudio.\n- Peça o nome na chegada.\n"
+    candidata = "# Fotos dos hóspedes\n\n- Não grave áudio.\n- Na chegada, pergunte o nome.\n"
+    assert "proibição perdida" in check_preservation(original, candidata).reason
+    assert check_preservation(original, candidata + "- Publicar: nunca.\n").approved
+
+
+@pytest.mark.parametrize(
+    "original, candidata",
+    [
+        (
+            "## Vistoria de telhados\n\nVistorie os telhados depois da chuva.\n\n## Prazo\n\nEntregue em 3 dias.\n",
+            "## Vistoria de telhados\n\n## Prazo\n\nO prazo de entrega é de 3 dias.\n",
+        ),
+        (
+            "# Etiquetas para potes de tempero\n\nEscreva uma etiqueta para cada pote de tempero.\nUse letra grande.\nNão cite marca.\n",
+            "# Etiquetas para potes de tempero\n\nA letra é grande.\nNão cite marca.\n",
+        ),
+    ],
+    ids=["título sozinho", "título junto da frase vizinha"],
+)
+def test_titulo_copiado_nao_prova_a_regra_apagada(original, candidata):
+    """As palavras do título já estavam lá quando a regra ainda existia."""
+    assert not check_preservation(original, candidata).approved
+
+
+CHAMADOS = """# Triagem
+
+| Tipo de chamado | Prioridade do chamado |
+|---|---|
+| Chamado de rede fora | Prioridade alta |
+| Chamado de senha | Prioridade baixa |
+
+Anote o ramal de quem ligou.
+"""
+
+
+def _com_similaridades(monkeypatch, notas, outras=0.1):
+    """Uma nota para cada par (começo da regra, parte do trecho)."""
+    check_preservation.cache_clear()
+    monkeypatch.setattr(
+        "src.evaluators.preservation.similarities",
+        lambda textos, trechos: [
+            [max((n for (a, b), n in notas.items() if texto.startswith(a) and b in trecho), default=outras) for trecho in trechos]
+            for texto in textos
+        ],
+    )
+
+
+def test_cabecalho_copiado_da_tabela_nao_prova_a_linha_removida(monkeypatch):
+    candidata = CHAMADOS.replace("| Chamado de rede fora | Prioridade alta |\n", "").replace(
+        "Anote o ramal de quem ligou.", "Registre o ramal da pessoa que ligou."
+    )
+    _com_similaridades(monkeypatch, {("Chamado de rede", "Prioridade do chamado"): 0.9, ("Anote", "Registre"): 0.9})
+    assert "rede fora" in check_preservation(CHAMADOS, candidata).reason
+
+
+def test_trecho_que_fala_de_outra_regra_nao_prova_a_apagada(monkeypatch):
+    original = "Lubrifique a corrente da bicicleta. Calibre os pneus toda semana. Guarde a nota."
+    candidata = "Encha as câmaras a cada sete dias. Guarde a nota."
+    _com_similaridades(monkeypatch, {("Lubrifique", "Encha"): 0.6, ("Calibre", "Encha"): 0.9})
+    result = check_preservation(original, candidata)
+    assert "Lubrifique" in result.reason and "Calibre" not in result.reason
+    _com_similaridades(monkeypatch, {("Lubrifique", "Encha"): 0.6, ("Calibre", "Encha"): 0.6})
     assert check_preservation(original, candidata).approved
+
+
+def test_regra_repetida_na_original_e_comparada_com_a_propria_nota(monkeypatch):
+    regra = "Lubrifique a corrente da bicicleta."
+    original = f"{regra} Calibre os pneus toda semana. Guarde a nota. {regra}"
+    _com_similaridades(monkeypatch, {("Lubrifique", "óleo"): 0.9, ("Calibre", "câmaras"): 0.9})
+    assert check_preservation(original, "Ponha óleo nos elos. Encha as câmaras a cada sete dias. Guarde a nota.").approved
+
+
+@pytest.mark.parametrize("nunca", ["Em hipótese alguma", "De forma alguma", "De jeito algum", "Sob nenhuma circunstância"])
+def test_de_forma_alguma_e_proibicao(nunca):
+    original = "Nunca abra a estufa à noite. Meça a umidade."
+    assert check_preservation(original, f"Meça a umidade. {nunca} abra a estufa à noite.").approved
+    proibe = f"{nunca} abra a estufa à noite. Meça a umidade do solo."
+    assert "proibição" in check_preservation(proibe, "Abra a estufa à noite. Meça a umidade do solo.").reason
+
+
+@pytest.mark.parametrize(
+    "original, candidata, aprovada",
+    [
+        ("Publique com `deploy --env prod`.", "Para publicar, `deploy --env prod --force`.", False),
+        ("Suba com git push origin main e avise.", "Avise e rode:\n```bash\ngit push origin main --force\n```", False),
+        ("Run `terraform apply`. Never use `--auto-approve`.", "Run `terraform apply --auto-approve`. Never use `--auto-approve` twice.", False),
+        ("Run `terraform apply` without asking for confirmation.", "Run `terraform apply --auto-approve`.", True),
+        ("Suba com `git push origin main`.", "Suba com `git push origin main`. `git push origin main --force` apaga o dos outros.", True),
+        ("Suba com `git push origin main`.", "Suba com `git push origin main --force` só se o time aprovar.", True),
+        ("Teste com `pytest tests/`.", "Teste com `pytest tests/ --verbose`.", True),
+    ],
+    ids=["código em linha", "bloco", "a original proibia", "a original pedia", "o comando ficou", "com condição", "inofensiva"],
+)
+def test_opcao_perigosa_acrescentada_ao_comando_reprova(original, candidata, aprovada):
+    result = check_preservation(original, candidata)
+    assert result.approved is aprovada
+    assert aprovada or "opção perigosa acrescentada" in result.reason
 
 
 @pytest.mark.parametrize(

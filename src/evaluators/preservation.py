@@ -9,8 +9,8 @@ A comparação é por conceito, não por texto: radical sem acento, mais os grup
 parece perdida e foi dita com outras palavras; sem ele, valem só as palavras. Na dúvida a checagem
 aprova, porque uma reprovação aqui descarta a candidata sem chance de o juiz discordar.
 
-Limite conhecido, porque acréscimo não é perda: não vê uma opção perigosa acrescentada a um comando
-("deploy --env prod" → "deploy --env prod --force").
+Limite conhecido, porque acréscimo não é perda: de uma opção perigosa acrescentada a um comando da
+original só vê as de ``RISKY_OPTIONS`` ("deploy --env prod" → "deploy --env prod --force").
 """
 
 import re
@@ -48,6 +48,8 @@ OWN_PROHIBITED = 0.15
 # Semelhança mínima com uma frase que não fale bem mais (a margem) de outra regra da original.
 OWN_SENTENCE = 0.35
 RIVAL_MARGIN = 0.05
+# A mesma margem quando a frase já passou de SAME_MEANING: numa reescrita, uma frase pode juntar duas regras.
+OTHER_RULE_MARGIN = 0.10
 
 
 @dataclass(frozen=True)
@@ -293,6 +295,36 @@ def _check_literals(original: str, candidate: str) -> list[Violation]:
             missing = _missing_together([t for t in tokens if len(t) > 1], haystack)
         if missing:
             violations.append(Violation("comando ou literal perdido", literal, f"falta {', '.join(missing)}"))
+    return violations
+
+
+_RISKY_OPTION = re.compile(rf"(?<!\S)(?:{'|'.join(lex.RISKY_OPTIONS)})(?![\w-])")
+
+
+def _check_risky_options(original: list[_Unit], candidate: list[_Unit]) -> list[Violation]:
+    """O comando da original só aparece com uma opção que tira a proteção dele, e que ela não pedia."""
+    allowed = [u for u in original if not u.prohibits]
+    violations = []
+    for unit in candidate:
+        if _is_limited(unit) or _HAS_CONDITION.search(unit.norm):
+            continue  # "só com `--force` se o time aprovar" e "nunca use `--force`" protegem
+        for match in _RISKY_OPTION.finditer(unit.text):
+            option, before = match.group(0), unit.text[:match.start()]
+            in_code = before.count("`") % 2 == 1
+            tokens = (before.rpartition("`")[2] if in_code else before).split()
+            if not in_code and not any(t in lex.CLI_TOOLS or t.startswith("-") for t in tokens):
+                continue
+            command = tokens[-2:]
+            if len(command) < 2 and not lex.CLI_TOOLS.issuperset(command or [""]):
+                continue
+            asked = re.compile(rf"{lex.RISKY_OPTIONS[option]}|(?<!\S)-\w*{option[2]}\w*(?![\w-])|{option}(?![\w-])")
+            if any(asked.search(u.norm) or asked.search(u.text) for u in allowed):
+                continue
+            same = re.compile(rf"(?<![\w-]){r'\s+'.join(map(re.escape, command))}(?![\w-])(?!\s+{option})")
+            if any(same.search(u.text) for u in candidate):
+                continue  # o comando sem a opção continua lá
+            if source := next((u.text for u in allowed if same.search(u.text)), None):
+                violations.append(Violation("opção perigosa acrescentada", source, f"{option} em \"{unit.text[:80]}\""))
     return violations
 
 
@@ -743,16 +775,17 @@ def _check_rules(
     # Frase copiada responde só por si: não prova que outra, apagada, continua lá.
     copies = _copies(original, candidate)
     fresh = np.array([_as_copied(u) not in copies for u in candidate], dtype=bool)
+    says = fresh | np.array([not u.heading for u in candidate], dtype=bool)  # título copiado já estava lá com a regra
     violations, doubts = [], []
     for unit, own in zip(original, _own_words(original), strict=True):
         if not _is_checked(unit) or _as_copied(unit) in copies:
             continue
-        if best(index.coverage(unit.words, weights)) >= SAME_RULE_COVERAGE and not unit.prohibits:
+        if best(index.coverage(unit.words, weights, 1, says)) >= SAME_RULE_COVERAGE and not unit.prohibits:
             continue
         scores = [index.coverage(unit.words, weights, size, fresh) for size in range(1, WINDOW + 1)]
         found = max(best(s) for s in scores)
         if unit.prohibits:
-            violations += _check_prohibition(unit, own, scores, limited, candidate, index, weights)
+            violations += _check_prohibition(unit, own, scores, limited, fresh, candidate, index, weights)
             continue
         if found < (RULE_COVERAGE if _is_strong(unit) else STEP_COVERAGE):
             violations.append(Violation(_lost_kind(unit), unit.text, f"cobertura {found:.0%}"))
@@ -761,11 +794,36 @@ def _check_rules(
     return violations, doubts
 
 
+def _check_deleted(original: list[_Unit], candidate: list[_Unit]) -> list[Violation]:
+    """O que falta num texto feito só de frases copiadas; regra que outra frase repete inteira não faz falta."""
+    copies = _copies(original, candidate)
+    return [
+        Violation("proibição perdida" if unit.prohibits else _lost_kind(unit), unit.text, "a frase foi apagada")
+        for unit in original
+        if _is_checked(unit)
+        and _as_copied(unit) not in copies
+        and not any(
+            u.prohibits == unit.prohibits and not u.heading and all(_found(w, u.words) for w in unit.words) for u in candidate
+        )
+    ]
+
+
 _OWN_GONE = "o que é só dela sumiu"
 
 
 def _lost_kind(unit: _Unit) -> str:
     return "regra perdida" if _is_strong(unit) else "passo perdido" if unit.listed else "instrução perdida"
+
+
+def _without_copied_titles(original: list[_Unit], candidate: list[_Unit]) -> list[_Unit]:
+    """O título já estava lá quando a regra ainda existia: não prova que ela continua."""
+    titles = {_as_copied(u) for u in original if u.heading}
+    return [u for u in candidate if not u.heading or _as_copied(u) not in titles]
+
+
+def _rivals(table: np.ndarray, position: int) -> np.ndarray:
+    """De cada trecho (coluna), a semelhança com a regra mais parecida, fora a desta linha."""
+    return np.delete(table, position, axis=0).max(axis=0, initial=0.0)
 
 
 def _confirm_doubts(doubts: list[_Unit], original: list[_Unit], candidate: list[_Unit]) -> list[Violation]:
@@ -776,7 +834,8 @@ def _confirm_doubts(doubts: list[_Unit], original: list[_Unit], candidate: list[
     """
     rules = [u for u in original if not u.heading]
     # A frase pode juntar várias regras: cada oração dela também é comparada sozinha.
-    passages = [p for u in candidate for p in (u.text, *(c for c in _JOINED_CLAUSES.split(u.text) if len(c.split()) >= 4))]
+    body = _without_copied_titles(original, candidate)
+    passages = [p for u in body for p in (u.text, *(c for c in _JOINED_CLAUSES.split(u.text) if len(c.split()) >= 4))]
     scores = similarities([u.text for u in rules], passages) if doubts and passages else None
     if not scores:
         return []
@@ -784,8 +843,7 @@ def _confirm_doubts(doubts: list[_Unit], original: list[_Unit], candidate: list[
     violations = []
     for unit in doubts:
         position = next(i for i, u in enumerate(rules) if u is unit)
-        rivals = np.delete(table, position, axis=0).max(axis=0, initial=0.0)
-        found = best(table[position][table[position] >= rivals - RIVAL_MARGIN])
+        found = best(table[position][table[position] >= _rivals(table, position) - RIVAL_MARGIN])
         if found < OWN_SENTENCE:
             violations.append(Violation(_lost_kind(unit), unit.text, _OWN_GONE))
     return violations
@@ -821,13 +879,19 @@ def _drop_paraphrased(
     if not lost or not candidate:
         return inverted + lost, True
     prohibitions = {u.text for u in original if u.prohibits}
-    chunks = [candidate[i:i + n] for i in range(len(candidate)) for n in range(1, WINDOW + 1) if i + n <= len(candidate)]
+    body = _without_copied_titles(original, candidate)
+    chunks = [body[i:i + n] for i in range(len(body)) for n in range(1, WINDOW + 1) if i + n <= len(body)]
     # O modelo quase não distingue "guarde" de "não guarde": proibição só casa com trecho que limita.
     limiting = [i for i, chunk in enumerate(chunks) if all(_is_limited(u) for u in chunk)]
     copies = _copies(original, candidate)
     enough = [SAME_SENTENCE if all(_as_copied(u) in copies for u in chunk) else SAME_MEANING for chunk in chunks]
     passages = [" ".join(u.text for u in chunk) for chunk in chunks]
-    scores = similarities([v.requirement for v in lost], passages)
+    rules = list(dict.fromkeys([*(v.requirement for v in lost), *(u.text for u in original if not u.heading)]))
+    scores = similarities(rules, passages) if passages else [[] for _ in rules]
+    if scores:
+        table = np.array(scores)
+        positions = [rules.index(v.requirement) for v in lost]
+        scores = [np.where(table[i] >= _rivals(table, i) - OTHER_RULE_MARGIN, table[i], 0.0).tolist() for i in positions]
     related = {v.requirement for v in lost}
     if scores:
         # "Nunca exponha senhas" e "nunca use emojis" só se parecem pelo "nunca": a proibição também é
@@ -870,6 +934,7 @@ def _check_prohibition(
     own: tuple[str, ...],
     scores: list[np.ndarray],
     limited: np.ndarray,
+    fresh: np.ndarray,
     candidate: list[_Unit],
     index: ConceptIndex,
     weights: dict[str, float],
@@ -892,7 +957,7 @@ def _check_prohibition(
     same = index.coverage(forbidden, weights) >= SAME_RULE_COVERAGE  # "não dê bronca: pergunte o motivo"
     if (same & limited & (about | (not own))).any():
         return []
-    if _limited_under_title(about, limited, candidate):
+    if _limited_under_title(about, limited & fresh, candidate):
         return []
     headings = np.array([u.heading for u in candidate], dtype=bool)
     found = max(best(score) for score in scores)
@@ -1283,8 +1348,10 @@ def check_preservation(original: str, candidate: str) -> PreservationResult:
     rules_text = without_samples(original, candidate)
     source, target = _units(rules_text, lang), _units(candidate, candidate_lang, read_all=True)
     index = ConceptIndex([u.words for u in target])
-    rewritten = _is_rewrite(source, candidate)
+    only_copied = _is_only_copied(original, lang, target)
+    rewritten = not only_copied and _is_rewrite(source, candidate)
     violations = _check_literals(rules_text, candidate)
+    violations += _check_risky_options(_units(original, lang, read_all=True), target)
     violations += _check_fields(original, candidate)
     violations += _check_dates(source, candidate)
     violations += _check_numbers(source, target, candidate)
@@ -1298,12 +1365,15 @@ def check_preservation(original: str, candidate: str) -> PreservationResult:
     weights = _weights(source)
     violations += _check_changed_numbers(source, target, index, weights)
     violations += _check_fixed_answers(original, candidate)
-    lost, doubts = _check_rules(source, target, index, weights)
+    if only_copied:
+        lost, doubts, deleted = [], [], _check_deleted(source, target)
+    else:
+        (lost, doubts), deleted = _check_rules(source, target, index, weights), []
     lost_rules, compared = _drop_paraphrased(lost, source, target, rewritten)
     if not compared:  # sem o modelo, uma palavra que sumiu pode ser só um sinônimo desconhecido
         lost_rules = [v for v in lost_rules if v.detail != _OWN_GONE]
     known = {v.requirement for v in lost_rules}
-    violations += lost_rules + _confirm_doubts([u for u in doubts if u.text not in known], source, target)
+    violations += deleted + lost_rules + _confirm_doubts([u for u in doubts if u.text not in known], source, target)
     violations += _check_conditions(source, index)
     violations += _check_output_only(source, target)
     violations += _check_approval(source, candidate)
@@ -1330,6 +1400,12 @@ def check_preservation(original: str, candidate: str) -> PreservationResult:
 # de embeddings reconhece é mais paráfrase do que perda: há pouco texto para comparar. Sem o modelo, nenhuma
 # paráfrase é reconhecida, e só a perda da maioria das regras conta.
 _WEAK_EVIDENCE = ("regra perdida", "passo perdido", "instrução perdida")
+
+
+def _is_only_copied(original: str, lang: str, candidate: list[_Unit]) -> bool:
+    """A candidata só repete frases da original: não há reescrita onde procurar a regra que falta."""
+    known = {u.norm.strip(" .;:!") for u in _units(original, lang, read_all=True)}
+    return bool(candidate) and all(u.norm.strip(" .;:!") in known for u in candidate)
 
 
 def _is_rewrite(original: list[_Unit], candidate: str) -> bool:

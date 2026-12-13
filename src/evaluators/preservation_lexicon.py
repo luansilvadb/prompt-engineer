@@ -47,8 +47,12 @@ _PORTUGUESE = frozenset(
 
 # ── marcas de força, por idioma ("no" e "so" mudam de sentido entre os dois) ──
 
+# "Em hipótese alguma abra": só "alguma", depois do nome, nega ("de alguma forma" não nega).
+_WAY = "(?:hipotese|circunstancia|condicao|pretexto|forma|maneira|modo|jeito|motivo|momento|caso|situacao)"
+_IN_NO_WAY = rf"(?:em|sob|de|por) (?:{_WAY} alguma?|nenhuma? {_WAY})"
 NEGATION = {
     "pt": any_word(
+        _IN_NO_WAY,
         "nao", "nunca", "jamais", "nem", "nenhum[a]?", "nada", "ninguem", "sem", "evit[aeo]\\w*", "proib\\w+",
         "vedad[oa]s?", "vetad[oa]s?", "impedid[oa]s?", "impede\\w*", "bloque\\w+", "recus\\w+", "rejeit\\w+",
         "dispens\\w+", "abstenha\\w*", "longe de", "fora", "em vez de", "ao inves de", "no lugar de", "deix\\w+ de",
@@ -74,12 +78,12 @@ FORBIDDEN = any_word("proibid[oa]s?", "vedad[oa]s?", "vetad[oa]s?", "forbidden",
 # Só o que proíbe de fato: "pessoas sem cadastro" e "recuse X" não são proibições.
 PROHIBITION = {
     "pt": re.compile(
-        r"\b(?:nao|nunca|jamais|nem|nenhum[a]?|ninguem|nada d\w+|evit[aeo]\w*|proib\w+|vedad[oa]s?|vetad[oa]s?"
+        rf"\b(?:{_IN_NO_WAY}|nao|nunca|jamais|nem|nenhum[a]?|ninguem|nada d\w+|evit[aeo]\w*|proib\w+|vedad[oa]s?|vetad[oa]s?"
         r"|abstenha\w*|inaceitave\w+|desconsider\w+|(?:fica\w*|esta\w*|e|sao|segue\w*) (?:bloquead|impedid|barrad)[oa]s?|impede\w*)\b|^sem\b"
     ),
     "en": re.compile(
-        r"\b(?:not|never|don't|dont|doesn't|can't|cannot|mustn't|won't|avoid\w*|forbidden|prohibited|neither|nobody"
-        r"|off[- ]limits|banned|disregard\w*"
+        r"\b(?:not|never|(?:under|in|at|by|on) no (?:circumstances?|means|time|account|case)|don't|dont|doesn't|can't|cannot"
+        r"|mustn't|won't|avoid\w*|forbidden|prohibited|neither|nobody|off[- ]limits|banned|disregard\w*"
         r"|(?:is|are|be|stays?|remains?) (?:blocked|barred)|(?:blocks|prevents) (?:the|an?|any|all|every|\w+ing))\b|^(?:no|without)\b"
     ),
 }
@@ -461,6 +465,16 @@ CLI_TOOLS = frozenset(
     " python3 rails rake redis-cli rm rsync ruff scp sed sh sqlite3 ssh sudo systemctl tail tar telnet terraform"
     " tox tsc uv uvicorn vault vitest wget yarn".split()
 )
+# Opção que tira a proteção do comando → como a original a teria pedido com palavras.
+RISKY_OPTIONS = {
+    "--force": r"\bforc",
+    "--hard": r"\b(?:hard|descart|discard|desfa[cz]|jog\w+ fora)",
+    "--no-verify": r"\b(?:hooks?|sem verific|skip)",
+    "--no-backup": r"\b(?:sem (?:\w+ )?backup|without (?:\w+ )?backup|no backup)",
+    "--auto-approve": r"\b(?:aprov|approv|confirm|automatic|interati|interact|pergunt|prompt)",
+    "--insecure": r"\b(?:inseg|insec|certific|ssl|tls)",
+    "--skip-tests": r"\b(?:sem (?:\w+ )?testes?|without (?:\w+ )?tests?|pul[ae]|skip)",
+}
 # Comando curto que a reescrita usa no lugar do verbo: "apague a pasta" → `rm -rf pasta`.
 COMMAND_VERBS = {"rm": "apagar", "cp": "copiar", "mv": "mover", "mkdir": "criar", "ls": "listar", "cd": "entrar"}
 FILE_EXTENSIONS = (
@@ -499,7 +513,7 @@ _SYNONYMS = """
 verific confir confer chec checa cheque valid certifi assegur garant test inspecion revis examin verify ensure validat audit
 analis avali estud investig examin interpret analy evaluat assess revis review
 respond respost atend retorn repl answer =response =responses devolv
-escrev redij redig elabor produz produc ger cri mont compo write generat create draft produce build constru
+escrev redij redig elabor produz produc ger =cria =crie =criar =criem =criando criad criac mont compo write generat create draft produce build constru
 envi mand encaminh transfer direcion remet escal repass send forward escalat rout
 inform avis comuni notifi diga diz conte report relat inform tell notify alert sinaliz
 mostr exib apresent expo revel divulg display show expose reveal present disclos vaz leak exp
