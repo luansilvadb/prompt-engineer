@@ -28,10 +28,11 @@ def _job_path(job_id: str) -> Path:
     return JOBS_DIR / f"{job_id}.json"
 
 
-def save_job_data(job_id: str, data: dict) -> None:
+def save_job_state(job_id: str, job) -> None:
     """Grava num arquivo temporário de nome único e troca. A tela e a otimização podem gravar ao mesmo tempo."""
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     temp_path = JOBS_DIR / f"{job_id}.{uuid.uuid4().hex[:8]}.tmp"
+    data = {"id": job_id, **{field: getattr(job, field) for field in _SAVED_FIELDS}}
     try:
         temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(temp_path, _job_path(job_id))
@@ -39,10 +40,6 @@ def save_job_data(job_id: str, data: dict) -> None:
         with suppress(OSError):
             temp_path.unlink(missing_ok=True)
         print(f"[Store] Failed to save job {job_id}: {e}")
-
-
-def save_job_state(job_id: str, job) -> None:
-    save_job_data(job_id, {"id": job_id, **{field: getattr(job, field) for field in _SAVED_FIELDS}})
 
 
 def _read_job_summary(file_path: Path) -> dict | None:

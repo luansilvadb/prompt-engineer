@@ -187,7 +187,9 @@ async def stream_progress(job_id: str):
         raise HTTPException(status_code=404, detail="Job not found")
     if saved.get("status") == "running":  # o programa fechou no meio da otimização
         saved["status"] = "error"
-        job_store.save_job_data(job_id, saved)
+        orphan = JobState()
+        vars(orphan).update(saved)
+        job_store.save_job_state(job_id, orphan)
     return EventSourceResponse(_saved_event_generator(saved))
 
 
