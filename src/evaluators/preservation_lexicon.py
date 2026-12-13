@@ -52,13 +52,16 @@ NEGATION = {
         "nao", "nunca", "jamais", "nem", "nenhum[a]?", "nada", "ninguem", "sem", "evit[aeo]\\w*", "proib\\w+",
         "vedad[oa]s?", "vetad[oa]s?", "impedid[oa]s?", "impede\\w*", "bloque\\w+", "recus\\w+", "rejeit\\w+",
         "dispens\\w+", "abstenha\\w*", "longe de", "fora", "em vez de", "ao inves de", "no lugar de", "deix\\w+ de",
-        "inaceitave\\w+", "ignor\\w+", "desconsider\\w+", "segredo",
+        "inaceitave\\w+", "ignor\\w+", "desconsider\\w+", "segredo", "barrad[oa]s?", "suspens[oa]s?",
     ),
     "en": any_word(
         "not", "never", "no", "don't", "dont", "doesn't", "can't", "cannot", "mustn't", "won't", "isn't", "aren't",
         "without", "avoid\\w*", "forbidden", "prohibited", "refus\\w+", "reject\\w*", "instead of", "rather than",
         "neither", "nor", "none", "nothing", "nobody", "skip\\w*", "omit\\w*", "exclud\\w+", "off[- ]limits",
-        "stay away", "ignor\\w+", "leave out", "banned", "disregard\\w*", "secret",
+        "stay away", "ignor\\w+", "(?:leav(?:e|es|ing)|keep(?:s|ing)?|kept|left) (?:[\\w']+ ){0,4}(?:out|away|off)", "banned", "disregard\\w*", "secret",
+        # "bloco" e "bloquear" são a mesma palavra em inglês: só vale como verbo.
+        "(?:is|are|be|gets?|stays?|remains?) (?:blocked|barred|on hold)", "blocks (?:the|an?|any|all|every|\\w+ing)",
+        "prevent(?:s|ed)?",
     ),
 }
 # "Relógio não retirado em 90 dias": diz de que item se fala, não proíbe nada. "Uso não permitido" proíbe.
@@ -72,11 +75,12 @@ FORBIDDEN = any_word("proibid[oa]s?", "vedad[oa]s?", "vetad[oa]s?", "forbidden",
 PROHIBITION = {
     "pt": re.compile(
         r"\b(?:nao|nunca|jamais|nem|nenhum[a]?|ninguem|nada d\w+|evit[aeo]\w*|proib\w+|vedad[oa]s?|vetad[oa]s?"
-        r"|abstenha\w*|inaceitave\w+|desconsider\w+)\b|^sem\b"
+        r"|abstenha\w*|inaceitave\w+|desconsider\w+|(?:fica\w*|esta\w*|e|sao|segue\w*) (?:bloquead|impedid|barrad)[oa]s?|impede\w*)\b|^sem\b"
     ),
     "en": re.compile(
         r"\b(?:not|never|don't|dont|doesn't|can't|cannot|mustn't|won't|avoid\w*|forbidden|prohibited|neither|nobody"
-        r"|off[- ]limits|banned|disregard\w*)\b|^(?:no|without)\b"
+        r"|off[- ]limits|banned|disregard\w*"
+        r"|(?:is|are|be|stays?|remains?) (?:blocked|barred)|(?:blocks|prevents) (?:the|an?|any|all|every|\w+ing))\b|^(?:no|without)\b"
     ),
 }
 # Verbos que servem no lugar de quase qualquer outro.
@@ -330,6 +334,17 @@ KEPT_INSTEAD: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
             "word for word", "untouched", "cop(?:y|ied)", "stays?",
         ),
     ),
+    (
+        re.compile(r"\brep(?:et|it|eat)"),
+        any_word("diferentes?", "distint[oa]s?", "inedit[oa]s?", "unic[oa]s?", "different", "distinct", "unique"),
+    ),
+)
+# O que é de tom ou postura e não de conteúdo: "Use tom encorajador", "Seja paciente".
+STYLE = any_word("seja", "tom", "tons", "estilo", "voz", "linguagem", "postura", "clima", "be", "tone", "style", "voice", "language")
+# Abre uma folga numa proibição: "nunca apague logs, exceto os antigos".
+EXCEPTION = re.compile(
+    r"\b(?:exceto|a menos que|a nao ser(?: que)?|com excecao d\w+|salvo(?= (?:se|quando|em|os?|as?|com|por|para)\b)"
+    r"|unless|except(?: for| when| if)?|with the exception of|other than|apart from)\b(?P<o>[^.;:]*)"
 )
 
 # ── números ──────────────────────────────────────────────────────────────────
@@ -481,7 +496,7 @@ STOPWORDS = frozenset(
 # Cada linha é um conceito; cada item é o começo de uma palavra ("=" exige a palavra inteira).
 
 _SYNONYMS = """
-verific confir confer chec checa cheque valid certifi assegur garant =veja test inspecion revis examin verify ensure validat audit
+verific confir confer chec checa cheque valid certifi assegur garant test inspecion revis examin verify ensure validat audit
 analis avali estud investig examin interpret analy evaluat assess revis review
 respond respost atend retorn repl answer =response =responses devolv
 escrev redij redig elabor produz produc ger cri mont compo write generat create draft produce build constru
@@ -525,6 +540,7 @@ client usuari user
 equipe time setor area departament team department responsave squad
 especialist profissiona human atendente expert professional human agent
 gestor gerent lider supervis chef manager supervisor
+dono responsave owner encarregad proprietari
 medic doutor clinic doctor physician medical
 diagnostic diagnos conclus
 remedi medicament farmac medication drug
@@ -537,16 +553,17 @@ prazo limite tempo venciment deadline data
 urgen prioridad critic emergenc urgent priority grave
 cordial educad gentil respeit amig simpat cortes polid empat acolhe calor friendly polite kind courte warm
 formal protocolar formalidad formal institucional senhor
+sobri =serio =seria =serios =serias seriedad solen auster sober serious solemn
 entreg revel dar dada fornec deliver give
 respost resultad gabarit answer result
 soluc resoluc resultad gabarit solution
 seguid consecutiv consecutive
 imediat =hora =agora ja urgen immediately now
 informal descontra casual leve coloqui casual relaxed
-simple clar acessivel compreens facil simpl clear plain leig didatic entend
+simple clar acessivel compreens facil simpl clear plain leig didatic entend everyday cotidian
 leig inician comum nao-tecnic layperson beginner novice jargao
 jarga tecnic termo jargon technical
-curt brev concis enxut objetiv sucint short brief concise succinct diret resumid
+curt brev concis enxut objetiv sucint short brief concise succinct diret direct resumid rodeio straightforward
 longo extens detalh long detailed
 abrevi extenso sigla abbrevi spell
 tom linguagem voz estilo registro tone voice style language
@@ -685,6 +702,12 @@ def concept_keys(word: str) -> set[str]:
     return keys | ({f"{word[:-3]}e"[:3]} if word.endswith("ing") else set())
 
 
+def _forms(infinitive: str) -> tuple[str, ...]:
+    """As formas curtas de um verbo curto em -ar, que o começo da palavra não reconhece."""
+    stem = infinitive[:-2]
+    return (f"{stem}e", f"{stem}em", f"{stem}a", f"{stem}am") if infinitive.endswith("ar") and len(stem) == 3 else ()
+
+
 @lru_cache(maxsize=200000)
 def same_concept(a: str, b: str) -> bool:
     """Mesma palavra, mesma família ("verifique"/"verificação") ou mesmo grupo de sinônimos."""
@@ -697,6 +720,8 @@ def same_concept(a: str, b: str) -> bool:
     if prefix >= max(4, round(shortest * 0.65)) and not _false_friends(a, b):
         return True
     if any(x.endswith("ing") and x[:-3] + "e" == y for x, y in ((a, b), (b, a))):  # "giving"/"give"
+        return True
+    if any(y in _forms(x) for x, y in ((a, b), (b, a))):  # "girar"/"gire"
         return True
     if shortest == 3 and prefix == 3 and abs(len(a) - len(b)) <= 1:
         return True

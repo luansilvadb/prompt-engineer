@@ -15,7 +15,11 @@ _STRING_VALUE = re.compile(r":\s*(\"[^\"\n]*\"|'[^'\n]*')")
 _OBJECT_KEY = re.compile(r"(?:^|[{,\[])\s*(?:\"([^\"\n]+)\"|'([^'\n]+)'|([A-Za-z_][\w-]*))\s*:(?!//)", re.MULTILINE)
 _LABEL = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*)?([A-Za-zÀ-ÿ_][^:\n\"'{}()<>=]{0,40}?)(?:\*\*)?:(?:\*\*)?(?:\s|$)", re.MULTILINE)
 _BARE_LABELS = re.compile(r"(?:^[ \t]*(?:[-*+][ \t]+)?[A-Za-zÀ-ÿ][^:\n]{0,40}:[ \t]*(?:\n|\Z)){3,}", re.MULTILINE)
-_TABLE = re.compile(r"^[ \t]*\|(?P<head>.+)\|[ \t]*\n[ \t]*\|(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*$(?P<body>(?:\n[ \t]*\|.*)*)", re.MULTILINE)
+# A linha "|---|" pode faltar; "+---+" em volta é um desenho, não uma tabela.
+_TABLE = re.compile(
+    r"^(?<!\+\n)[ \t]*\|(?P<head>.+)\|[ \t]*(?:\n[ \t]*\|(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*)?$(?P<body>(?:\n[ \t]*\|.*)*)(?!\n[ \t]*\+)",
+    re.MULTILINE,
+)
 _PLACEHOLDER_CELL = re.compile(r"[\s.…_-]*|<.*>|\{.*\}|\[.*\]")
 # Onde um campo continua pedido sem aparecer no exemplo: código em linha, aspas ou "com a coluna X".
 _NAMED = re.compile(r"`[^`\n]+`|\"[^\"\n]+\"|“[^”\n]+”")

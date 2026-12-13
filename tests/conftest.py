@@ -21,11 +21,13 @@ def clear_semantic_cache():
     sem._embedder = None
     sem._embedder_failed = False
     sem._cached_encode.cache_clear()
+    sem._vectors.clear()
     check_preservation.cache_clear()
     yield
     sem._embedder = None
     sem._embedder_failed = False
     sem._cached_encode.cache_clear()
+    sem._vectors.clear()
     check_preservation.cache_clear()
 
 

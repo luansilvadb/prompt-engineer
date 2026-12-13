@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from src.evaluators import check_preservation
+from src.evaluators import check_preservation, preservation
 from src.evaluators import preservation_lexicon as lexicon
 
 SKILL = """Você é o assistente de devoluções da loja.
@@ -106,13 +106,75 @@ def test_reprova_quem_perde_uma_exigencia(trecho, troca):
         (
             "Profundidade de até 18 metros. Voo só 18 horas depois do mergulho.",
             "Profundidade: até 18 metros. Voo: 12 horas depois do mergulho.",
-            "não há mais 1080 min",
+            "não há mais 18 horas",
         ),
     ],
     ids=["dias", "tom", "e-ou", "aprovação", "comando espalhado", "passou a pedir", "número em outra medida"],
 )
 def test_reprova_troca_de_sentido(original, candidata, motivo):
     assert motivo in check_preservation(original, candidata).reason
+
+
+@pytest.mark.parametrize(
+    "original, candidata",
+    [
+        ("Do not ship the order if the label is torn.", "Shipping is blocked while the label is torn."),
+        ("Do not ship the order if the label is torn.", "A torn label blocks shipping the order."),
+        ("Do not start the pump if the valve is closed.", "A closed valve prevents the pump from starting."),
+        ("Não libere o carro se o freio estiver gasto.", "Freio gasto impede a liberação do carro."),
+    ],
+)
+def test_bloquear_e_impedir_dizem_a_mesma_proibicao(original, candidata):
+    assert check_preservation(original, candidata).reason == ""
+
+
+def test_acao_liberada_na_condicao_proibida_reprova():
+    original = "Do not ship the order if the label is torn."
+    assert not check_preservation(original, "Ship the order even if the label is torn.").approved
+
+
+@pytest.mark.parametrize(
+    "original, candidata, aprovada",
+    [
+        ("Nunca remova comentários.", "Nunca remova comentários, exceto os repetidos.", False),
+        ("Não divulgue o endereço do aluno.", "Não divulgue o endereço do aluno, a menos que o professor peça.", False),
+        ("Never edit the ledger.", "Never edit the ledger unless the month is closed.", False),
+        ("Não receba encomenda sem etiqueta.", "Não receba encomenda sem etiqueta, salvo se o porteiro liberar.", False),
+        ("Never reuse a paper filter, even if it looks clean.", "Never reuse a paper filter, even a clean one, except for small cups.", False),
+        ("Não ligue a serra enquanto houver gente perto.", "Não ligue a serra, a menos que a oficina esteja vazia.", True),
+        ("Nunca remova comentários, exceto os repetidos.", "Não remova comentários, a menos que sejam repetidos.", True),
+        ("Nunca remova comentários sem permissão.", "Nunca remova comentários, exceto com permissão.", True),
+        (
+            "Não divulgue o endereço do aluno. Só o diretor pode divulgar o endereço.",
+            "Não divulgue o endereço do aluno, exceto se o diretor pedir.",
+            True,
+        ),
+    ],
+    ids=[
+        "exceto",
+        "a menos que",
+        "unless",
+        "a mais, com sem X",
+        "a mais, com even if",
+        "condição dita ao contrário",
+        "já tinha a exceção",
+        "sem X",
+        "exceção de outra regra",
+    ],
+)
+def test_excecao_nova_numa_proibicao_reprova(original, candidata, aprovada):
+    result = check_preservation(original, candidata)
+    assert result.approved is aprovada
+    assert aprovada or "exceção acrescentada" in result.reason
+
+
+def test_so_regra_de_tom_pode_sumir_sozinha_numa_reescrita(monkeypatch):
+    """"Registre protocolo" também tem duas palavras, mas é uma ação: apagada, reprova."""
+    original = "Seja gentil com o visitante. Anote ramal."
+    _com_similaridade(monkeypatch, 0.1)
+    assert not check_preservation(original, "Receba o visitante com gentileza e simpatia.").approved
+    tom = "Anote o ramal do visitante. Use tom alegre."
+    assert check_preservation(tom, "Registre qual é o ramal que o visitante informou.").approved
 
 
 def test_parafrase_sem_palavra_em_comum_passa_pelo_modelo(monkeypatch):
@@ -170,6 +232,67 @@ def test_regra_afirmativa_apagada_reprova_na_copia_e_passa_na_reescrita_completa
     assert check_preservation(original, reescrita).approved
 
 
+CARDAPIO = "- Divulgue todo prato do dia.\n- Nunca divulgue pratos em teste.\n- Agrupe por preço."
+MENU = "- Announce every open class.\n- Never announce private classes.\n- Group the classes by teacher."
+
+
+@pytest.mark.parametrize(
+    "original, candidata",
+    [
+        (CARDAPIO, "## Pratos do dia\nDivulgue cada um, agrupado por preço."),
+        (CARDAPIO, "## Pratos do dia\nDivulgue cada um, agrupado por preço.\n## Pratos em teste\nVeja o caderno da cozinha."),
+        (CARDAPIO, "Divulgue cada prato do dia, por preço. Nunca divulgue pratos sem foto."),
+        (MENU, "## Open classes\nAnnounce each one, grouped by teacher.\n## Private classes\nSee the front desk binder."),
+    ],
+    ids=["sem o assunto", "só o título ficou", "outra proibição com o mesmo verbo", "inglês"],
+)
+def test_proibicao_apagada_reprova_mesmo_que_o_resto_use_o_verbo_dela(monkeypatch, original, candidata):
+    _com_similaridade(monkeypatch, 0.2)
+    assert "proibição perdida" in check_preservation(original, candidata).reason
+
+
+@pytest.mark.parametrize(
+    "original, candidata",
+    [
+        (CARDAPIO, "Divulgue só os pratos do dia, por preço. Prato em teste fica fora."),
+        (CARDAPIO, "Divulgue cada prato do dia, por preço.\n## Pratos em teste\nFicam de fora."),
+        (MENU, "Announce only the open classes, grouped by teacher. Leave private ones out."),
+        (MENU, "Announce every open class, grouped by teacher. Keep the private ones off the board."),
+    ],
+    ids=["fica fora", "título e limite embaixo", "leave out", "keep off"],
+)
+def test_proibicao_dita_com_outro_verbo_aprova(monkeypatch, original, candidata):
+    _com_similaridade(monkeypatch, 0.2)
+    assert check_preservation(original, candidata).reason == ""
+
+
+TRIAGEM = """Classifique o pedido do morador.
+Se o morador relatar vazamento, acione o encanador de plantão.
+Responda em JSON: {"assunto": "barulho|vazamento", "morador": ""}"""
+
+
+def test_regra_apagada_nao_continua_no_valor_de_exemplo_do_json(monkeypatch):
+    """"vazamento" ainda aparece no JSON, mas ninguém mais aciona o encanador."""
+    apagada = TRIAGEM.replace("Se o morador relatar vazamento, acione o encanador de plantão.\n", "")
+    _com_similaridade(monkeypatch, 0.2)
+    assert "vazamento" in check_preservation(TRIAGEM, apagada).reason
+    reescrita = apagada + "\nVazamento: chame na hora o encanador de plantão."
+    assert check_preservation(TRIAGEM, reescrita).reason == ""
+
+
+def test_frase_que_fala_de_outra_regra_nao_prova_a_que_sumiu(monkeypatch):
+    """O modelo acha a frase parecida com a regra que sumiu, só que bem mais parecida com a que ficou."""
+    original = TRIAGEM.replace("Se o morador relatar vazamento, acione o encanador de plantão.", "Morador com vazamento: acione o encanador.")
+    candidata = 'Defina o assunto do que o morador pediu. Devolva {"assunto": "barulho|vazamento", "morador": ""} em JSON.'
+    for rival, aprovada in ((0.9, False), (0.4, True)):
+        check_preservation.cache_clear()
+        monkeypatch.setattr(
+            "src.evaluators.preservation.similarities",
+            lambda textos, trechos, rival=rival: [[0.4 if "encanador" in t else rival] * len(trechos) for t in textos],
+        )
+        assert check_preservation(original, candidata).approved is aprovada
+
+
 SOLTAS = """Cumprimente o hóspede pelo sobrenome.
 
 Confirme a data de saída.
@@ -207,6 +330,24 @@ def test_numero_solto_no_texto_nao_vale_como_o_limite(candidata):
     assert not check_preservation(LIMITE, candidata).approved
 
 
+BOMBAS = "Pressão da bomba 1: 5 bar por 20 segundos.\nPressão da bomba 2: 5 bar por 45 segundos."
+
+
+@pytest.mark.parametrize(
+    "candidata, motivo",
+    [
+        ("Mantenha 5 bar por 20 segundos na bomba 1 e só então pare.\nNa bomba 2, mantenha 5 bar por 45 segundos.", ""),
+        ("Mantenha 5 bar por 45 segundos na bomba 1 e só então pare.\nNa bomba 2, mantenha 5 bar por 20 segundos.", "20 segundos mudou"),
+        ("Mantenha 5 bar por 25 segundos na bomba 1 e só então pare.\nNa bomba 2, mantenha 5 bar por 45 segundos.", "não há mais 20 segundos"),
+    ],
+    ids=["reescrita", "valores trocados", "outro valor"],
+)
+def test_regras_que_so_diferem_no_numero_que_as_nomeia(candidata, motivo):
+    """E a mensagem mostra o número como a original escreveu, não convertido em minutos."""
+    reason = check_preservation(BOMBAS, candidata).reason
+    assert motivo in reason if motivo else reason == ""
+
+
 def test_limites_trocados_entre_si_reprovam():
     original = "Reembolso em até 7 dias. Troca em até 30 dias."
     assert "trocado" in check_preservation(original, "Reembolso em até 30 dias. Troca em até 7 dias.").reason
@@ -218,6 +359,7 @@ JSON = """Classifique o chamado. Responda neste formato:
 {"setor": "...", "urgencia": "alta|baixa", "cliente": {"id": 1, "escalar": true}}
 ```"""
 YAML = "Classifique o chamado. Responda neste formato:\n```yaml\nsetor: fiscal\nurgencia: alta\nescalar: true\n```"
+SEM_RISCO = "Liste as peças neste formato:\n| Peça | Lote | Fornecedor |"
 TABELA = "Liste as tarefas:\n\n| Tarefa | Responsável | Prazo |\n|---|---|---|\n| ... | ... | ... |"
 
 
@@ -227,9 +369,10 @@ TABELA = "Liste as tarefas:\n\n| Tarefa | Responsável | Prazo |\n|---|---|---|\
         (JSON, JSON.replace(', "escalar": true', ""), "escalar"),
         (YAML, YAML.replace("\nescalar: true", ""), "escalar"),
         (TABELA, TABELA.replace(" Prazo |", "").replace("|---|---|---|", "|---|---|"), "prazo"),
+        (SEM_RISCO, SEM_RISCO.replace(" Lote |", ""), "lote"),
         (JSON, JSON.replace(', "escalar": true', "") + "\nPense em quando escalar o chamado.", "escalar"),
     ],
-    ids=["chave aninhada do JSON", "chave do YAML", "coluna da tabela", "palavra solta não é o campo"],
+    ids=["chave aninhada do JSON", "chave do YAML", "coluna da tabela", "tabela sem a linha de traços", "palavra solta não é o campo"],
 )
 def test_campo_do_exemplo_de_saida_removido_reprova(original, candidata, campo):
     assert f"falta {campo}" in check_preservation(original, candidata).reason
@@ -240,8 +383,9 @@ def test_campo_do_exemplo_de_saida_removido_reprova(original, candidata, campo):
     [
         (JSON, "Classifique o chamado e devolva só um JSON com `setor`, `urgencia` (alta ou baixa) e `cliente` (`id`, `escalar`)."),
         (TABELA, "Liste as tarefas em uma tabela com as colunas Tarefa, Responsável e Prazo."),
+        (SEM_RISCO, "Liste as peças em uma tabela com peça, lote e fornecedor."),
     ],
-    ids=["JSON", "tabela"],
+    ids=["JSON", "tabela", "tabela sem a linha de traços"],
 )
 def test_exemplo_de_saida_descrito_em_texto_aprova(original, candidata):
     assert check_preservation(original, candidata).reason == ""
@@ -351,6 +495,16 @@ FICHA = '''Monte a ficha do pedido neste formato:
             "Ajude a regar. Fale com calma. Nunca receite adubo.\n\n| Planta | Intervalo |\n|---|---|\n| Samambaia | 2 dias |\n| Cacto | 15 dias |",
             "Ajude a regar. Fale com calma. Nunca receite adubo. A samambaia pede água a cada 2 dias, e o cacto, a cada 15 dias.",
         ),
+        (
+            "Aqueça a lente por 1 minuto antes da foto e por 4 depois.",
+            "Aqueça a lente: 4 minutos depois da foto e 1 antes.",
+        ),
+        (
+            "Check the pumps every evening, and again after a storm or heavy flood.",
+            "Pump checks: one each evening and one more after heavy flood or storm.",
+        ),
+        ("Tom sóbrio e direto.", "Escreva com seriedade e sem rodeios."),
+        ("Nunca abra o portão para estranhos, mesmo que insistam.", "Nunca abra o portão para estranhos, ainda que peçam muito."),
     ],
     ids=[
         "valores de exemplo",
@@ -377,6 +531,10 @@ FICHA = '''Monte a ficha do pedido neste formato:
         "particípio não é proibição",
         "proibido dito na conclusão",
         "cabeçalho da tabela não é regra",
+        "unidade dita uma vez só",
+        "or com os lados trocados",
+        "tom com sinônimos",
+        "reforço dito de outro jeito",
     ],
 )
 def test_mesma_exigencia_dita_de_outro_jeito_aprova(original, candidata):
@@ -410,6 +568,11 @@ def test_mesma_exigencia_dita_de_outro_jeito_aprova(original, candidata):
             "resposta fixa perdida",
         ),
         (
+            "Faça duas leituras com 1 minuto de intervalo. Anote a média.",
+            "Faça duas leituras e anote a média: 1 na sala e 1 na cozinha.",
+            "não há mais 1 minuto",
+        ),
+        (
             "Na placa vai o apelido do morador, e não o do contrato. Use até 12 letras.",
             "Na placa vai o nome do contrato, com até 12 letras.",
             "proibição invertida",
@@ -423,6 +586,7 @@ def test_mesma_exigencia_dita_de_outro_jeito_aprova(original, candidata):
         "recomendado",
         "rótulo da ficha",
         "frase exata",
+        "número que não é de tempo",
         "contraste invertido",
     ],
 )
@@ -504,11 +668,28 @@ def test_custo_nao_cresce_com_o_quadrado_do_numero_de_regras(monkeypatch):
     assert custo(400) < 8 * custo(100)  # quadrático seria 16 vezes
 
 
+def test_regras_quase_iguais_nao_sao_comparadas_todas_com_todas(monkeypatch):
+    """Cem regras que só mudam o número: cada uma é lida palavra a palavra com poucas frases, não com as cem."""
+    comparadas = []
+    compara = preservation.SequenceMatcher
+    monkeypatch.setattr(preservation, "SequenceMatcher", lambda *a, **k: comparadas.append(a) or compara(*a, **k))
+    original = "\n".join(f"- Guarde a amostra do lote {n} na geladeira por {n} dias, com etiqueta azul." for n in range(2, 102))
+    candidata = original.replace("com etiqueta azul", "com adesivo colorido").replace("- Guarde", "- Sempre guarde")
+    check_preservation(original, candidata)
+    assert 0 < len(comparadas) <= 5 * 100
+
+
 def test_mesmo_par_de_textos_usa_o_resultado_guardado():
     check_preservation(SKILL, REESCRITA)
     antes = check_preservation.cache_info().hits
     assert check_preservation(SKILL, REESCRITA).approved
     assert check_preservation.cache_info().hits == antes + 1
+
+
+@pytest.mark.parametrize("candidata", ["", "  \n", "🙂"])
+def test_candidata_sem_texto_reprova(candidata):
+    assert not check_preservation(SKILL, candidata).approved
+    assert not check_preservation("Cumprimente o hóspede pelo sobrenome.", candidata).approved
 
 
 def test_motivo_cita_o_que_foi_perdido():
