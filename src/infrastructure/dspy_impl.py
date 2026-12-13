@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Literal
 from src.signatures import Avaliacao, AvaliacaoModoB
 from src.utils.fresh_answers import wants_fresh_answer
-from src.utils.unicode_sanitizer import _sanitize_unicode_for_api
 from src.infrastructure.judge_module import JudgeModule
 from src.domain.agent_interfaces import (
     DiscoveredStrategy,
@@ -153,9 +152,9 @@ class DSPyStrategyDiscoverer(IStrategyDiscoverer):
 
     def __call__(self, skill_atual: str, feedbacks_recentes: str, estrategias_conhecidas: str) -> DiscoveredStrategy:
         res = self._predictor(
-            skill_atual=_sanitize_unicode_for_api(skill_atual),
-            feedbacks_recentes=_sanitize_unicode_for_api(feedbacks_recentes),
-            estrategias_conhecidas=_sanitize_unicode_for_api(estrategias_conhecidas)
+            skill_atual=skill_atual,
+            feedbacks_recentes=feedbacks_recentes,
+            estrategias_conhecidas=estrategias_conhecidas
         )
         return DiscoveredStrategy(
             nome_estrategia=res.nome_estrategia,
@@ -168,11 +167,6 @@ class DSPySelfReflectiveAgent(ISelfReflectiveAgent):
         self._fast_predictor = dspy.Predict(SelfReflectiveAgentSignature)
 
     def __call__(self, instrucao_anterior: str, nota_anterior: str, feedback_juiz: str, estrategia_mutacao: str) -> SelfReflectiveOutput:
-        # Sanitização para APIs que não aceitam Unicode (ex: Zhipu/Zai)
-        instrucao_anterior = _sanitize_unicode_for_api(instrucao_anterior)
-        feedback_juiz = _sanitize_unicode_for_api(feedback_juiz)
-        estrategia_mutacao = _sanitize_unicode_for_api(estrategia_mutacao)
-
         # Uso avançado de módulos: selecionar arquitetura baseada na heurística
         if "direto" in estrategia_mutacao.lower() or "simples" in estrategia_mutacao.lower():
             predictor = self._fast_predictor
@@ -207,11 +201,6 @@ class DSPyMutadorCognitivoAgent(IMutadorCognitivoAgent):
         self._predict_predictor = dspy.Predict(MutadorCognitivoAgentSignature)
 
     def __call__(self, instrucao_anterior: str, nota_anterior: str, feedback_juiz: str, estrategia_mutacao: str) -> MutadorCognitivoAgentOutput:
-        # Sanitização para APIs que não aceitam Unicode (ex: Zhipu/Zai)
-        instrucao_anterior = _sanitize_unicode_for_api(instrucao_anterior)
-        feedback_juiz = _sanitize_unicode_for_api(feedback_juiz)
-        estrategia_mutacao = _sanitize_unicode_for_api(estrategia_mutacao)
-
         # Se a estratégia já exige raciocínio explícito estruturado, 
         # ChainOfThought pode causar redundância dupla. Podemos usar Predict em heurísticas lógicas.
         if "premissas" in estrategia_mutacao.lower() or "dedução" in estrategia_mutacao.lower():
@@ -335,9 +324,9 @@ class DSPyAvaliadorModoB(IAvaliadorModoB):
             regras_adicionais = 'Preservar todas as regras comportamentais anteriores.'
 
         res = self._predictor(
-            skill_original=_sanitize_unicode_for_api(skill_original),
-            skill_otimizada=_sanitize_unicode_for_api(skill_otimizada),
-            regras_adicionais=_sanitize_unicode_for_api(regras_adicionais)
+            skill_original=skill_original,
+            skill_otimizada=skill_otimizada,
+            regras_adicionais=regras_adicionais
         )
 
         return AvaliacaoModoB(
@@ -358,23 +347,23 @@ class DSPyProvaPratica(IProvaPratica):
         self._comparador = dspy.Predict(ComparadorRespostasSignature)
 
     def gerar_pedidos(self, skill: str, quantidade: int) -> list[str]:
-        return list(self._gerador(skill=_sanitize_unicode_for_api(skill), quantidade=quantidade).pedidos or [])
+        return list(self._gerador(skill=skill, quantidade=quantidade).pedidos or [])
 
     def executar(self, skill: str, pedido: str) -> str:
         """Usa a skill como o agente a usaria: instrução do sistema, com o pedido do usuário logo depois."""
         resposta = dspy.settings.lm(messages=[
-            {"role": "system", "content": _sanitize_unicode_for_api(skill)},
-            {"role": "user", "content": _sanitize_unicode_for_api(pedido)},
+            {"role": "system", "content": skill},
+            {"role": "user", "content": pedido},
         ])[0]
         # Modelos que mostram o raciocínio devolvem um dicionário, com a resposta em "text".
         return (resposta.get("text") if isinstance(resposta, dict) else resposta) or ""
 
     def comparar(self, objetivo: str, pedido: str, resposta_a: str, resposta_b: str) -> VereditoComparacao:
         res = self._comparador(
-            objetivo=_sanitize_unicode_for_api(objetivo),
-            pedido=_sanitize_unicode_for_api(pedido),
-            resposta_a=_sanitize_unicode_for_api(resposta_a),
-            resposta_b=_sanitize_unicode_for_api(resposta_b),
+            objetivo=objetivo,
+            pedido=pedido,
+            resposta_a=resposta_a,
+            resposta_b=resposta_b,
         )
         return VereditoComparacao(vencedora=res.vencedora, motivo=res.motivo or "")
 

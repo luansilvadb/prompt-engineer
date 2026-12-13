@@ -1,6 +1,6 @@
 # ── Runtime ──────────────────────────────────────────────────────────────────
 dspy-ai>=2.4.0,<3.4      # DSPy framework (BootstrapFewShot, ChainOfThought, Predict)
-dspy<3.4                 # dspy-ai não fixa o dspy; o 3.4.1 pula a limpeza de Unicode de config.py e o 3.5.0 também as chaves com hífen
+dspy<3.4                 # dspy-ai não fixa o dspy; o 3.5.0 pula a correção das chaves com hífen (NormalizingLM)
 litellm>=1.30.0          # Unified LLM gateway (used in config.py)
 python-dotenv>=1.0.0     # .env loading (config.py)
 

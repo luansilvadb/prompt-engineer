@@ -1,8 +1,6 @@
 import re
 from dataclasses import dataclass
 
-# ── Sanitização Unicode (movida para src/utils/unicode_sanitizer.py) ─────
-from src.utils.unicode_sanitizer import _sanitize_unicode_for_api, _UNICODE_REPLACEMENTS  # noqa: F401 — re-export para compatibilidade
 
 @dataclass
 class RaciocinioCognitivo:
