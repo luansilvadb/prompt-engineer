@@ -27,12 +27,13 @@ DRAWS = 60
 DRAWN_PAIRS = 3000
 PACKAGES = ("dspy", "litellm")
 LONG_TEXT = 80
-# O que o DSPy escreve no terminal e muda a cada execução.
+# O que muda a cada execução ou de um computador para outro; quase tudo é do que o DSPy escreve no terminal.
 PASSING = re.compile(
     r"\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(?= [A-Z]+ dspy)"  # hora do computador
     r"|(?<=\[)\d\d:\d\d<[^\]]*/s(?=\])"  # velocidade
     r"|<function \S+ at 0x\w+>"  # endereço na memória
     r"|(?<=input_keys=)\{[^}]*\}"  # ordem de um conjunto
+    r"|(?:WinError|Errno) \d+\][^:]*(?=:)"  # erro do sistema, no idioma dele
 )
 _ID = re.compile(r"([0-9a-f]{4})c0de(-c0de-4c0d-8c0d-c0dec0dec0de|c0de4c0d8c0dc0dec0dec0de)?")
 
@@ -151,6 +152,12 @@ class Recorder:
             for case in scenarios.HTTP:
                 self._record("http", case, client)
             digests |= {c.name: self._draw(c, client) for c in draws if not c.command and self._wants(c.name)}
+            for case in scenarios.LATER_APP:
+                self._record("app", case, client)
+            for case in scenarios.LATER_HTTP:
+                self._record("http", case, client)
+            later = [scenarios.drawn_composed(seed) for seed in scenarios.COMPOSED_DRAWS]
+            digests |= {case.name: self._draw(case, client) for case in later if self._wants(case.name)}
         if self._wants("regras"):
             self._record_rules()
         if self._wants("notas"):

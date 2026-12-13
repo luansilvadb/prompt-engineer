@@ -5,7 +5,7 @@ import os
 import random
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from tests.reference import model as m
@@ -371,6 +371,150 @@ HTTP = [
         files={"src/outputs/golden/golden_set.json": '{"version": "v", "probes": []}'},
     ),
 ]
+
+
+# ── Acrescentados depois da primeira gravação ────────────────────────────────
+# O relógio falso segue de um caso para o outro: um caso novo entra aqui, no fim, para não mudar a hora dos de cima.
+
+COMPOSED = ("composite:compressao_formalizacao+variacao_tom", "composite:preservacao_blocos+reorganizacao_falha+x")
+WITH_COGNITIVE = ("composite:mutador_cognitivo+compressao_formalizacao", "reorganizacao_falha", "Foco")
+WIDE = {"MCTS_NUM_THREADS": 1, "MCTS_MAX_ITERATIONS": 40, "MCTS_PROGRESSIVE_C": 9, "MCTS_TOTAL_TIMEOUT_S": 99999}
+
+
+def _undone(_client):
+    """A segunda etapa de uma composição desfaz a primeira."""
+    return Model(lambda text, _: ENGLISH if text.strip() != ENGLISH.strip() else text + WORSE)
+
+
+def _approving(every, otherwise="", first=0, stop_at=None, model=Model, **options):
+    """Aprova as ``first`` primeiras reescritas e, depois, uma a cada ``every``; as outras levam ``otherwise``.
+
+    ``stop_at``: a chamada ao modelo em que o usuário interrompe."""
+
+    def rewrite(text, n):
+        return text + (f"{ALMOST}Point {n}.\n" if n < first or n % every == 0 else otherwise * (n + 1))
+
+    return lambda client: model(rewrite, events={stop_at: lambda: _stop(client)} if stop_at else None, **options)
+
+
+class _Barren(Model):
+    """A estratégia descoberta nunca muda o texto."""
+
+    def _reescrita(self, system, user, number):
+        if "Seja focado" not in m.field(user, "estrategia_mutacao"):
+            return super()._reescrita(system, user, number)
+        return m.answer(system, reasoning="r", critica="c", nova_instrucao=m.field(user, "instrucao_anterior"))
+
+
+def _meeting(_client):
+    """Dois caminhos da árvore chegam ao mesmo texto, pondo as mesmas frases em outra ordem."""
+    phrases = [ALMOST, LUCKY, BETTER]
+
+    def rewrite(text, n):
+        missing = [phrase for phrase in phrases if phrase not in text]
+        if not missing:
+            return text + WORSE
+        added = missing[n % len(missing)]
+        return ENGLISH + "".join(phrase for phrase in phrases if phrase in text or phrase == added)
+
+    return Model(rewrite)
+
+
+def _read_jobs(case, client):
+    """A tela reabre otimizações cujo arquivo foi gravado pela metade ou por outra versão."""
+    for job in [Path(path).stem for path in case.files]:
+        for path in [f"/api/jobs/{job}", f"/api/stream/{job}", f"/api/jobs/{job}", f"/api/stream/{job}"]:
+            request(client, "GET", path)
+    request(client, "GET", "/api/jobs")
+
+
+def _partial_jobs(**jobs):
+    return {f"src/outputs/jobs/{job}.json": json.dumps(fields) for job, fields in jobs.items()}
+
+
+LATER_APP = [
+    Case("composta_recusada", say(WORSE), config=SERIAL, memory=memory(0.9, 0.4, strategies=COMPOSED)),
+    Case("composta_aprovada", say(BETTER), config=SERIAL, memory=memory(0.9, 0.4, strategies=COMPOSED)),
+    Case(
+        "composta_em_paralelo",
+        say(WORSE, ALMOST, WORSE * 2, BETTER),
+        config=LONG,
+        memory=memory(0.9, 0.4, 0.8, strategies=COMPOSED),
+    ),
+    Case(
+        "composta_com_cognitivo",
+        say(WORSE, LUCKY),
+        config=LONG | SERIAL,
+        memory=memory(0.9, 0.4, 0.8, strategies=WITH_COGNITIVE),
+    ),
+    Case(
+        "composta_falha",
+        lambda c: say(WORSE, BETTER, events=fail(1, 3, 4, kind="reescrita"))(c),
+        config=SERIAL,
+        memory=memory(0.9, 0.4, strategies=COMPOSED),
+    ),
+    Case(
+        "composta_não_responde",
+        say(WORSE, events=fail(1, 2, 5, kind="reescrita", error=Hang("sem resposta"))),
+        config=SERIAL | {"MCTS_LLM_TIMEOUT": 20, "MCTS_COMPOSITE_TIMEOUT_S": 30},
+        memory=memory(0.9, 0.4, strategies=COMPOSED),
+    ),
+    Case("composta_repetida", _approving(4), config=WIDE, memory=memory(*[0.95] * 18, strategies=COMPOSED)),
+    Case("composição_desfeita", _undone, config=LONG | SERIAL),
+    Case("cognitivo_sem_vantagem", say(BETTER), memory=memory(0.2, 0.5, strategies=("mutador_cognitivo",))),
+    Case("descoberta_sem_nome", _approving(4, names=("",)), config=WIDE),
+    Case(
+        "descoberta_rebaixada",
+        _approving(4, model=_Barren, names=("Tom de voz",)),
+        config=WIDE | {"MCTS_PROGRESSIVE_C": 1},
+    ),
+    Case(
+        "descoberta_lenta",
+        _approving(4, WORSE, first=8, cost={"descoberta": 40.0}, names=("Tom de voz",)),
+        config=WIDE | {"MCTS_ITERATION_TIMEOUT_S": 100},
+    ),
+    Case(
+        "limite_de_chamadas",
+        _approving(5, WORSE, first=10, names=[f"Foco {n}" if n % 3 == 0 else "Foco" for n in range(40)]),
+        config=WIDE | {"MCTS_ITERATION_LLM_CALL_LIMIT": 10},
+    ),
+    Case(
+        "caminhos_que_se_juntam",
+        _meeting,
+        config=WIDE | {"MCTS_PROGRESSIVE_C": 1, "MCTS_MAX_ITERATIONS": 20, "MCTS_EARLY_TERMINATION_THRESHOLD": 1.5},
+    ),
+    Case("interrompida_antes_da_busca", _approving(1, stop_at=("pedidos", 1)), config=SERIAL),
+    Case(
+        "limite_de_uso_seguido",
+        lambda c: say(BETTER, events=fail("todas", kind="reescrita", error=rate_limit()))(c),
+        config=SERIAL | {"MCTS_ITERATION_TIMEOUT_S": 70},
+    ),
+    Case("pasta_bloqueada", say(BETTER), config=SERIAL, files={"outputs": "não é uma pasta"}),
+]
+LATER_HTTP = [
+    Case(
+        "jobs_incompletos",
+        say(BETTER),
+        play=_read_jobs,
+        files=_partial_jobs(
+            mínimo={"status": "running"},
+            parcial={"id": "outro", "status": "running", "original_skill": ENGLISH, "logs": ["a"], "extra": 1},
+            pronto_sem_resto={"status": "completed"},
+            sem_status={"original_skill": ENGLISH},
+            vazio={},
+        ),
+    ),
+]
+COMPOSED_DRAWS = range(60, 100)
+
+
+def drawn_composed(seed):
+    """Otimização sorteada, pelo app, com estratégias compostas no histórico."""
+    rng = random.Random(f"composta {seed}")
+    case = drawn(seed)
+    rewards = [rng.choice([0.2, 0.5, 0.7, 0.85, 0.95]) for _ in range(rng.choice([2, 6, 30]))]
+    strategies = rng.sample(COMPOSED + WITH_COGNITIVE, rng.choice([2, 3, 5]))
+    return replace(case, memory=memory(*rewards, skill=case.skill, strategies=strategies), command=())
 
 
 def prepare(case, client):
