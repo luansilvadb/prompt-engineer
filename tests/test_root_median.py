@@ -11,6 +11,8 @@ from src.infrastructure.dspy_impl import DSPyAvaliadorModoB, NormalizingLM
 from src.signatures import AvaliacaoModoB
 
 SKILL = "Revise o texto do usuário. Nunca altere citações. Responda em português."
+# A original não vai ao juiz (empata consigo mesma); para medir a mediana é preciso outro texto.
+OUTRA = SKILL + " Aponte cada correção."
 
 
 class JuizSimulado:
@@ -48,20 +50,20 @@ def optimizer_com_juiz(mock_optimizer_factory):
 
 def test_raiz_com_tres_amostras_faz_tres_chamadas_e_usa_a_mediana(optimizer_com_juiz):
     opt = optimizer_com_juiz([90.0, 50.0, 70.0])
-    root = MCTSNode(SKILL)
+    root = MCTSNode(OUTRA)
 
     opt._evaluate_root(root, opt.config.root_median_samples)
 
     assert opt.avaliador_modo_b.chamadas == 3
     assert "nota 70" in root.feedback  # feedback da amostra mediana, não de outra
-    assert root.raw_reward == opt.simulation(SKILL)[0]  # a mediana passa a ser a nota em cache
+    assert root.raw_reward == opt.simulation(OUTRA)[0]  # a mediana passa a ser a nota em cache
     assert opt.avaliador_modo_b.chamadas == 3
 
 
 def test_melhor_no_e_reavaliado_e_a_guarda_usa_a_mediana(optimizer_com_juiz):
     """Nota alta de sorte na busca; a mediana das reavaliações é pior que a raiz."""
     opt = optimizer_com_juiz([40.0, 95.0, 30.0])
-    root, child = MCTSNode(SKILL), MCTSNode(SKILL + " Aponte cada correção.")
+    root, child = MCTSNode(SKILL), MCTSNode(OUTRA)
     root.raw_reward, child.raw_reward = 0.7, 0.95
 
     with patch.object(opt, "_select_and_log_best_node", return_value=(child, 0.7)):
@@ -85,7 +87,7 @@ def test_tres_amostras_chegam_ao_provedor_apesar_do_cache_do_dspy(mock_optimizer
     endereco, pedidos = provedor_local
     lm = NormalizingLM(dspy.LM("openai/juiz-simulado", api_key="x", api_base=endereco, temperature=0.0))
     opt = mock_optimizer_factory(skill_original=SKILL, avaliador_modo_b=DSPyAvaliadorModoB())
-    root = MCTSNode(SKILL)
+    root = MCTSNode(OUTRA)
 
     with dspy.context(lm=lm, adapter=dspy.JSONAdapter()):
         opt._evaluate_root(root, 3)

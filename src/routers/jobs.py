@@ -105,6 +105,7 @@ async def start_optimization(request: Request, body: OtimizacaoRequestDTO, backg
         config=container.get_config(),
         bandit=container.get_bandit(),
         strategy_registry=container.get_strategy_registry(),
+        prova_pratica=container.get_prova_pratica(),
     )
 
     background_tasks.add_task(service.execute, job_id, loop)

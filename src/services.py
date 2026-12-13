@@ -6,7 +6,7 @@ from src.state import get_job
 from src.config import setup
 from src.optimizer import Optimizer
 from src.store import save_optimized_skill
-from src.domain.agent_interfaces import IStrategyDiscoverer, ISelfReflectiveAgent, IMutadorCognitivoAgent, IAvaliadorModoB, IAiFramework
+from src.domain.agent_interfaces import IStrategyDiscoverer, ISelfReflectiveAgent, IMutadorCognitivoAgent, IAvaliadorModoB, IAiFramework, IProvaPratica
 from src.domain.config import MCTSConfig, load_mcts_config
 from src.domain.store_interfaces import IJobStore, IAvaliadorCompiler, IExperienceStore
 from src.infrastructure.events import JobEventEmitter
@@ -76,6 +76,7 @@ class OptimizationService:
         config: MCTSConfig | None = None,
         bandit: IMutationBandit | None = None,
         strategy_registry: IStrategyRegistry | None = None,
+        prova_pratica: IProvaPratica | None = None,
     ) -> None:
         self.strategy_discoverer = strategy_discoverer
         self.agent = agent
@@ -85,6 +86,7 @@ class OptimizationService:
         self.experience_store = experience_store
         self.job_store = job_store
         self.ai_framework = ai_framework
+        self.prova_pratica = prova_pratica
         self._config = config if config is not None else load_mcts_config()
         self._bandit = bandit if bandit is not None else MutationBandit(c_param=self._config.bandit_c_param)
         self._strategy_registry = strategy_registry if strategy_registry is not None else StrategyRegistry()
@@ -134,6 +136,7 @@ class OptimizationService:
                 bandit=self._bandit,
                 strategy_registry=self._strategy_registry,
                 regras_adicionais=job.regras_adicionais,
+                prova_pratica=self.prova_pratica,
             )
 
             with self.ai_framework.context(lm=lm):
@@ -158,7 +161,10 @@ class OptimizationService:
             job.result = melhor_instrucao
             job.status = 'completed'
             self.job_store.save_job_state(job_id, job)
-            log_progress(f"\n[+] Skill otimizada preservada no histórico em '{output_file}'")
+            if melhor_instrucao.strip() == job.original_skill.strip():
+                log_progress(f"\n[*] A skill original foi mantida. Cópia no histórico: '{output_file}'")
+            else:
+                log_progress(f"\n[+] Skill otimizada preservada no histórico em '{output_file}'")
             logger.info(
                 "Job {} concluído com sucesso | duração={:.1f}s | model={} | nodes={} | result_file={}",
                 job_id, elapsed, job.model_name, len(job.mcts_nodes), output_file,
