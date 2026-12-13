@@ -2,6 +2,7 @@ import dspy
 import re
 import logging
 from pathlib import Path
+from typing import Literal
 from src.signatures import Avaliacao, AvaliacaoModoB
 from src.utils.fresh_answers import wants_fresh_answer
 from src.utils.unicode_sanitizer import _sanitize_unicode_for_api
@@ -13,7 +14,9 @@ from src.domain.agent_interfaces import (
     IStrategyDiscoverer,
     ISelfReflectiveAgent,
     IMutadorCognitivoAgent,
-    IAvaliadorModoB
+    IAvaliadorModoB,
+    IProvaPratica,
+    VereditoComparacao,
 )
 
 class StrategyDiscovererSignature(dspy.Signature):
@@ -31,7 +34,7 @@ class SelfReflectiveAgentSignature(dspy.Signature):
     feedback_juiz: str = dspy.InputField(desc="Feedback detalhado do avaliador explicando os motivos da nota.")
     estrategia_mutacao: str = dspy.InputField(desc="Estratégia de mutação a ser aplicada nesta iteração. Siga rigorosamente a diretriz.")
     critica: str = dspy.OutputField(desc="Análise do feedback e proposta de qual nova abordagem testar (proibido dizer que está perfeito).")
-    nova_instrucao: str = dspy.OutputField(desc="A nova skill reescrita e otimizada, formatada em Markdown.")
+    nova_instrucao: str = dspy.OutputField(desc="A nova skill reescrita e otimizada, formatada em Markdown, no mesmo idioma da instrucao_anterior.")
 
 class MutadorCognitivoAgentSignature(dspy.Signature):
     """Analisa a instrução com derivação lógica estruturada obrigatória. OBRIGATÓRIO: preencha
@@ -47,7 +50,9 @@ class MutadorCognitivoAgentSignature(dspy.Signature):
     ## Conclusao
     [conclusão final]
 
-    NOTA: Use 'Raciocinio', 'Regras', 'Conclusao' (sem acentos) nos headings."""
+    NOTA: Use 'Raciocinio', 'Regras', 'Conclusao' (sem acentos) nos headings. Se a instrucao_anterior
+    não estiver em português, escreva tudo no idioma dela, inclusive os headings (em inglês:
+    'Reasoning', 'Rules', 'Conclusion')."""
     instrucao_anterior: str = dspy.InputField()
     nota_anterior: str = dspy.InputField()
     feedback_juiz: str = dspy.InputField(desc="Feedback detalhado do avaliador explicando os motivos da nota.")
@@ -57,7 +62,7 @@ class MutadorCognitivoAgentSignature(dspy.Signature):
         desc="Derivação lógica obrigatória com campos: premissas | deducoes | conclusao. Não pode ser genérico."
     )
     nova_instrucao: str = dspy.OutputField(
-        desc="A nova skill reescrita em Markdown. DEVE conter EXATAMENTE as seções: ## Raciocinio, ## Regras, ## Conclusao (use sem acento nos headings)."
+        desc="A nova skill reescrita em Markdown. DEVE conter EXATAMENTE as seções: ## Raciocinio, ## Regras, ## Conclusao (use sem acento nos headings), com títulos e texto no mesmo idioma da instrucao_anterior."
     )
 
 class AvaliadorDeSkillSignature(dspy.Signature):
@@ -114,6 +119,30 @@ class AvaliadorModoBSignature(dspy.Signature):
     nota_anti_fragilidade: float = dspy.OutputField(desc="Nota de 0 a 100 avaliando se a skill resiste a edge cases, inputs adversariais e contextos ambíguos. (use underscore '_' not hyphen '-' in field names)")
     feedback_detalhado: str = dspy.OutputField(desc="Explicação detalhada dos pontos fortes e fracos, justificando as notas.")
 
+
+class GeradorPedidosSignature(dspy.Signature):
+    """Cria pedidos realistas que um usuário faria a um agente que segue a skill.
+
+    Cada pedido será respondido uma única vez, sem ferramentas, arquivos ou internet: ponha no próprio
+    texto todo o contexto necessário (o plano, o código, os dados). Varie: um caso comum, um com pouca
+    informação e um que ponha à prova uma regra da skill. Escreva no mesmo idioma da skill. Não cite a
+    skill nem diga que é um teste."""
+    skill: str = dspy.InputField()
+    quantidade: int = dspy.InputField()
+    pedidos: list[str] = dspy.OutputField(desc="Exatamente a quantidade pedida, cada item com a mensagem completa do usuário.")
+
+class ComparadorRespostasSignature(dspy.Signature):
+    """Compara às cegas duas respostas ao mesmo pedido e diz qual atende melhor ao objetivo.
+
+    Julgue só o que está escrito nas respostas. Cumprir o objetivo e as regras dele vale mais do que
+    estilo ou tamanho. A ordem das respostas foi sorteada e não significa nada. Responda 'empate' quando
+    a diferença for pequena ou de gosto."""
+    objetivo: str = dspy.InputField(desc="O que o agente que respondeu tem de fazer e as regras que tem de cumprir.")
+    pedido: str = dspy.InputField()
+    resposta_a: str = dspy.InputField()
+    resposta_b: str = dspy.InputField()
+    motivo: str = dspy.OutputField(desc="Uma ou duas frases com a diferença concreta que decidiu.")
+    vencedora: Literal["A", "B", "empate"] = dspy.OutputField()
 
 
 # Adapters
@@ -196,6 +225,7 @@ class DSPyMutadorCognitivoAgent(IMutadorCognitivoAgent):
             "## Raciocinio\n[analise logica]\n\n"
             "## Regras\n[regras derivadas]\n\n"
             "## Conclusao\n[conclusao final]\n"
+            "Títulos e texto ficam no idioma da instrucao_anterior.\n"
         )
 
         max_retries = 2
@@ -321,6 +351,33 @@ class DSPyAvaliadorModoB(IAvaliadorModoB):
             nota_anti_fragilidade=float(res.nota_anti_fragilidade),
             feedback_detalhado=res.feedback_detalhado
         )
+
+class DSPyProvaPratica(IProvaPratica):
+    def __init__(self):
+        self._gerador = dspy.Predict(GeradorPedidosSignature)
+        self._comparador = dspy.Predict(ComparadorRespostasSignature)
+
+    def gerar_pedidos(self, skill: str, quantidade: int) -> list[str]:
+        return list(self._gerador(skill=_sanitize_unicode_for_api(skill), quantidade=quantidade).pedidos or [])
+
+    def executar(self, skill: str, pedido: str) -> str:
+        """Usa a skill como o agente a usaria: instrução do sistema, com o pedido do usuário logo depois."""
+        resposta = dspy.settings.lm(messages=[
+            {"role": "system", "content": _sanitize_unicode_for_api(skill)},
+            {"role": "user", "content": _sanitize_unicode_for_api(pedido)},
+        ])[0]
+        # Modelos que mostram o raciocínio devolvem um dicionário, com a resposta em "text".
+        return (resposta.get("text") if isinstance(resposta, dict) else resposta) or ""
+
+    def comparar(self, objetivo: str, pedido: str, resposta_a: str, resposta_b: str) -> VereditoComparacao:
+        res = self._comparador(
+            objetivo=_sanitize_unicode_for_api(objetivo),
+            pedido=_sanitize_unicode_for_api(pedido),
+            resposta_a=_sanitize_unicode_for_api(resposta_a),
+            resposta_b=_sanitize_unicode_for_api(resposta_b),
+        )
+        return VereditoComparacao(vencedora=res.vencedora, motivo=res.motivo or "")
+
 
 avaliador_modo_b_module = JudgeModule()
 

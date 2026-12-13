@@ -16,6 +16,7 @@ from src.domain.agent_interfaces import (
     IAiFramework,
     IAvaliadorModoB,
     IMutadorCognitivoAgent,
+    IProvaPratica,
     ISelfReflectiveAgent,
     IStrategyDiscoverer,
 )
@@ -25,6 +26,7 @@ from src.experience_store_sqlite import create_experience_store
 from src.infrastructure.dspy_impl import (
     DSPyAvaliadorModoB,
     DSPyMutadorCognitivoAgent,
+    DSPyProvaPratica,
     DSPySelfReflectiveAgent,
     DSPyStrategyDiscoverer,
     load_avaliador,
@@ -90,6 +92,7 @@ class Container:
             "agent": (Lifecycle.SINGLETON, DSPySelfReflectiveAgent()),
             "agent_cognitivo": (Lifecycle.SINGLETON, DSPyMutadorCognitivoAgent()),
             "avaliador_modo_b": (Lifecycle.SINGLETON, DSPyAvaliadorModoB()),
+            "prova_pratica": (Lifecycle.SINGLETON, DSPyProvaPratica()),
             "compiler": (Lifecycle.SINGLETON, AvaliadorCompiler()),
             "job_store": (Lifecycle.SINGLETON, JobStore()),
             "ai_framework": (Lifecycle.SINGLETON, DSPyFramework()),
@@ -126,6 +129,9 @@ class Container:
 
     def get_avaliador_modo_b(self) -> IAvaliadorModoB:
         return self._resolve("avaliador_modo_b", lambda: DSPyAvaliadorModoB())
+
+    def get_prova_pratica(self) -> IProvaPratica:
+        return self._resolve("prova_pratica", lambda: DSPyProvaPratica())
 
     def get_compiler(self) -> IAvaliadorCompiler:
         return self._resolve("compiler", lambda: AvaliadorCompiler())

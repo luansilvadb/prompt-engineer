@@ -12,6 +12,7 @@ def test_container_initialization(mock_load_avaliador):
     assert container.get_agent() is not None
     assert container.get_agent_cognitivo() is not None
     assert container.get_avaliador_modo_b() is not None
+    assert container.get_prova_pratica() is not None
     assert container.get_compiler() is not None
     assert container.get_experience_store() is not None
     assert container.get_job_store() is not None
