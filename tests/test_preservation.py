@@ -278,13 +278,22 @@ def test_cabecalho_copiado_da_tabela_nao_prova_a_linha_removida(monkeypatch):
     assert "rede fora" in check_preservation(CHAMADOS, candidata).reason
 
 
-def test_trecho_que_fala_de_outra_regra_nao_prova_a_apagada(monkeypatch):
-    original = "Lubrifique a corrente da bicicleta. Calibre os pneus toda semana. Guarde a nota."
-    candidata = "Encha as câmaras a cada sete dias. Guarde a nota."
-    _com_similaridades(monkeypatch, {("Lubrifique", "Encha"): 0.6, ("Calibre", "Encha"): 0.9})
+@pytest.mark.parametrize(
+    "apagada, candidata",
+    [
+        ("Lubrifique a corrente da bicicleta.", "Encha as câmaras a cada sete dias. Guarde a nota. Anote a data."),
+        ("Nunca lave a corrente.", "Jamais deixe as câmaras murchas. Guarde a nota. Anote a data."),
+    ],
+    ids=["ação", "proibição"],
+)
+def test_trecho_que_fala_de_outra_regra_nao_prova_a_apagada(monkeypatch, apagada, candidata):
+    """Para o modelo, "lave a corrente" e "encha as câmaras" são parecidas; com "calibre os pneus", mais ainda."""
+    original = f"{apagada} Calibre os pneus toda semana. Guarde a nota. Anote a data."
+    sem_negacao = {("lave", "camaras"): 0.6}
+    _com_similaridades(monkeypatch, {(apagada, "câmaras"): 0.6, ("Calibre", "câmaras"): 0.9, **sem_negacao})
     result = check_preservation(original, candidata)
-    assert "Lubrifique" in result.reason and "Calibre" not in result.reason
-    _com_similaridades(monkeypatch, {("Lubrifique", "Encha"): 0.6, ("Calibre", "Encha"): 0.6})
+    assert apagada in result.reason and "Calibre" not in result.reason
+    _com_similaridades(monkeypatch, {(apagada, "câmaras"): 0.6, ("Calibre", "câmaras"): 0.6, **sem_negacao})
     assert check_preservation(original, candidata).approved
 
 
