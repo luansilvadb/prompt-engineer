@@ -6,8 +6,10 @@ diz. O juiz falso só olha as duas respostas. É o mesmo caso das execuções re
 
 import itertools
 import json
+import random
 import re
 import threading
+from concurrent.futures import Future
 from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
@@ -53,6 +55,7 @@ Do not enact the plan until I confirm we have reached a shared understanding.
 """
 BETTER = ORIGINAL + "\nEvery message you send contains exactly one question mark.\n"
 ALMOST = ORIGINAL + "\nStart with the riskiest decision of the plan.\n"
+LUCKY = ORIGINAL + "\nKeep every message short.\n"
 WORSE = ORIGINAL + "\nOpen every message with a very long summary of the plan.\n"
 TOO_LONG = BETTER + "\nBe patient, curious and kind with the user in every message you send. " * 14
 TRANSLATED = """---
@@ -95,7 +98,7 @@ class FakeLM(DummyLM):
             self.seen[kind].append(f"{system}\n{user}")
             version = next(self._versions) if kind == "rewrite" else ""
         text = {
-            "requests": lambda: self._fields(pedidos=json.dumps([f"Grill me about plan {i}." for i in range(3)])),
+            "requests": lambda: self._requests(user),
             "rewrite": lambda: self._fields(
                 reasoning="r", critica="c", raciocinio_estruturado="premissas: a | deducoes: b | conclusao: c",
                 nova_instrucao=version,
@@ -112,11 +115,17 @@ class FakeLM(DummyLM):
     def _fields(**fields):
         return "".join(f"[[ ## {name} ## ]]\n{value}\n\n" for name, value in fields.items()) + "[[ ## completed ## ]]"
 
+    def _requests(self, user):
+        amount = int(re.search(r"## quantidade ## \]\]\s*(\d+)", user)[1])
+        return self._fields(pedidos=json.dumps([f"Grill me about plan {i}." for i in range(amount)]))
+
     @staticmethod
     def _answer(skill, request):
+        """Os planos 0, 2 e 4 vão à triagem; 1, 3 e 5, à prova final."""
         if "very long summary" in skill:
             return f"{request} " * 20 + "Who owns it? When does it ship? What if it fails?"
-        if "exactly one question mark" in skill or ("riskiest" in skill and "plan 2" not in request):
+        misses = "plan 2" if "riskiest" in skill else "plan 3" if "Keep every message short" in skill else ""
+        if "exactly one question mark" in skill or (misses and misses not in request):
             return f"{request} Who owns the rollout? I recommend the platform team."
         return f"{request} Who owns the rollout? When does it ship? I recommend the platform team, in May."
 
@@ -159,6 +168,11 @@ def optimize(mock_heavy_evaluators, monkeypatch, tmp_path):
     return _run
 
 
+def final_runs(lm):
+    """Execuções das skills nos pedidos reservados à prova final."""
+    return [prompt for prompt in lm.seen["run"] if re.search("plan [135]", prompt)]
+
+
 def scores(job):
     return {node["id"]: node["score"] for node in job.mcts_nodes}
 
@@ -170,9 +184,52 @@ def test_aprova_a_melhor_no_mesmo_idioma_e_barra_a_pior_a_longa_e_a_traduzida(op
     job, logs = optimize(lm, num_threads=threads)
 
     assert job.result.strip() == BETTER.strip()
-    assert "respondeu melhor que a original em 3 de 3 pedidos de exemplo" in logs
+    assert "[+] Nova versão aprovada: respondeu melhor que a original nos 3 pedidos da prova final" in logs
+    assert "A skill original foi mantida" not in logs
     assert sorted(scores(job).values()) == [0.5, 1.0]  # a original e a aprovada; as barradas não viram nó
     assert len(lm.seen["requests"]) == 1
+    assert len(final_runs(lm)) == 6
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+def test_so_a_finalista_vai_a_prova_final_e_se_perder_fica_a_original(optimize, threads):
+    """ALMOST passa na triagem com 2 de 3 e ganharia a final; LUCKY passa com 3 de 3 e perde a final."""
+    lm = FakeLM(ALMOST, LUCKY)
+
+    job, logs = optimize(lm, num_threads=threads)
+
+    assert job.result == ORIGINAL
+    assert logs.count("[Prova Final] RECUSADA") == 1
+    assert "A skill original foi mantida: a melhor versão venceu só 2 de 3 pedidos da prova final" in logs
+    assert "Skill otimizada preservada" not in logs
+    assert len(final_runs(lm)) == 6
+    assert not any("riskiest" in prompt for prompt in final_runs(lm))  # a segunda colocada não é tentada
+    shown = scores(job)
+    assert len(shown) == 3
+    assert sorted(shown.values())[-2:] == [pytest.approx(0.25), 0.5]  # a maior nota é a da original
+
+
+class Blind(FakeLM):
+    """Versões sem efeito nenhum, respostas que só mudam por ruído e um juiz que não lê nada."""
+
+    def __init__(self, pick):
+        super().__init__(*(f"{ORIGINAL}\nNote {i}: keep going.\n" for i in range(40)))
+        self._pick, self._noise = pick, itertools.count()
+
+    def _answer(self, skill, request):
+        return f"{request} answer {next(self._noise)}"
+
+    def _judge(self, user):
+        return self._fields(motivo="palpite", vencedora=self._pick())
+
+
+def test_juiz_que_sempre_escolhe_a_nunca_entrega(optimize):
+    for _ in range(5):
+        job, logs = optimize(Blind(lambda: "A"))
+
+        assert job.result == ORIGINAL
+        assert "a melhor versão venceu só 0 de 3 pedidos da prova final" in logs
+        assert max(scores(job).values()) == 0.5
 
 
 @pytest.mark.parametrize(
@@ -202,11 +259,11 @@ def test_ordem_de_idioma_chega_ao_reescritor_e_critica_antiga_nao_chega_ao_juiz(
     assert lm.seen["rewrite"]
     for prompt in lm.seen["rewrite"]:
         assert "in the same language as instrucao_anterior" in prompt
-        assert f"Nao passe de {2 * len(ORIGINAL.strip())} caracteres" in prompt
+        assert f"Não passe de {2 * len(ORIGINAL.strip())} caracteres" in prompt
     assert lm.seen["judge"]
     for prompt in lm.seen["judge"]:
-        assert "Trate o usuario por Ana." in prompt
-        assert "12 violacoes" not in prompt
+        assert "Trate o usuário por Ana." in prompt
+        assert "12 violações" not in prompt
         assert "very long summary" not in prompt.split("[[ ## resposta_a ## ]]")[-2]  # o juiz não lê a skill nova
 
 
@@ -215,16 +272,29 @@ def test_recusa_da_prova_orienta_a_proxima_tentativa(optimize):
 
     optimize(lm, num_threads=1)
 
-    assert "A ultima versao nao passou na prova pratica" in lm.seen["rewrite"][-1]
+    assert "A última versão não passou na prova prática" in lm.seen["rewrite"][-1]
     assert "Uma pergunta por vez." in lm.seen["rewrite"][-1]
 
 
 class Clock:
-    """Relógio falso no lugar do módulo ``time`` do otimizador: cada chamada ao modelo gasta ``seconds``."""
+    """Relógio falso no lugar do módulo ``time`` do otimizador: cada chamada ao modelo gasta ``seconds``.
 
-    def __init__(self, seconds):
+    As chamadas rodam uma de cada vez, para nenhuma olhar o relógio antes de a anterior gastar o tempo dela."""
+
+    def __init__(self, monkeypatch, seconds):
         self.now, self.seconds, self.started = 1000.0, seconds, []
-        self._guard = threading.Lock()
+        random.seed(1)  # o sorteio das estratégias muda quantas chamadas cabem no tempo
+        monkeypatch.setattr("src.optimizer.time", self)
+        monkeypatch.setattr("src.optimizer.Optimizer._submit", staticmethod(self._run_now))
+
+    @staticmethod
+    def _run_now(executor, fn, *args, **kwargs):
+        future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except Exception as e:
+            future.set_exception(e)
+        return future
 
     def perf_counter(self):
         return self.now
@@ -233,28 +303,39 @@ class Clock:
         self.now += seconds
 
     def spend(self):
-        with self._guard:
-            self.started.append(self.now - 1000.0)
-            self.now += self.seconds
+        self.started.append(self.now - 1000.0)
+        self.now += self.seconds
 
 
-def test_estourou_dez_minutos_entrega_a_melhor_ja_provada(optimize, monkeypatch):
-    clock = Clock(seconds=20)
-    monkeypatch.setattr("src.optimizer.time", clock)
+def test_fim_do_tempo_de_busca_ainda_deixa_fazer_a_prova_final(optimize, monkeypatch):
+    clock = Clock(monkeypatch, seconds=11)
     lm = FakeLM(ALMOST, WORSE, on_call=clock.spend)
 
     job, logs = optimize(lm, num_threads=1, max_iterations=50)
 
     assert job.result.strip() == ALMOST.strip()
-    assert "em 2 de 3 pedidos de exemplo" in logs
-    assert max(scores(job).values()) == pytest.approx(2 / 3)
-    assert 400 < max(clock.started) < 600  # usou o tempo, e nenhuma chamada começou depois do teto
+    assert "[+] Nova versão aprovada: " in logs
+    assert max(scores(job).values()) == 1.0
+    assert "Tempo restante insuficiente" in logs  # a busca parou por tempo, não por falta de ideias
+    assert clock.started[-13] < 480  # e antes da reserva: as 12 últimas chamadas são da prova final
+    assert clock.now - 1000.0 <= 600
+
+
+def test_sem_tempo_para_a_prova_final_nao_entrega_a_candidata(optimize, monkeypatch):
+    clock = Clock(monkeypatch, seconds=20)
+    lm = FakeLM(ALMOST, WORSE, on_call=clock.spend)
+
+    job, logs = optimize(lm, num_threads=1, max_iterations=50)
+
+    assert job.result == ORIGINAL
+    assert "A skill original foi mantida: não deu tempo de terminar a prova final da melhor versão." in logs
+    assert max(scores(job).values()) == 0.5
+    assert max(clock.started) < 600  # nenhuma chamada começou depois do teto
     assert clock.now - 1000.0 <= 620
 
 
 def test_estourou_dez_minutos_sem_vencedora_mantem_a_original(optimize, monkeypatch):
-    clock = Clock(seconds=20)
-    monkeypatch.setattr("src.optimizer.time", clock)
+    clock = Clock(monkeypatch, seconds=20)
 
     job, logs = optimize(FakeLM(WORSE, on_call=clock.spend), num_threads=1, max_iterations=50)
 
@@ -272,6 +353,19 @@ def test_modelo_fora_do_ar_mantem_a_original(optimize):
     assert "não consegui criar os pedidos de exemplo" in logs
 
 
+def test_cancelada_mantem_a_original_sem_prova_final(mock_optimizer_factory):
+    opt = mock_optimizer_factory(skill_original=ORIGINAL)
+    opt._proof = MagicMock()
+    opt._proof.why_none_won.return_value = "a otimização foi cancelada."
+    root = MCTSNode(ORIGINAL)
+    opt._proven = [MCTSNode(BETTER, parent=root)]
+    opt._emitter.is_cancelled.return_value = True
+
+    assert opt._prove_finalist(root) == "[*] A skill original foi mantida: a otimização foi cancelada."
+    assert opt._best_node is root
+    opt._proof.confirm.assert_not_called()
+
+
 # ── sem a prova prática (quem já usa Optimizer direto) ───────────────────────
 
 
@@ -285,20 +379,19 @@ class TestSemProvaPratica:
         opt.regras_adicionais = "regra do usuário"
         opt.avaliador_modo_b.reset_mock()
 
-        approved, original_score, *_ = getattr(opt, gate)(ORIGINAL, BETTER, [self._case(ORIGINAL)])
+        getattr(opt, gate)(ORIGINAL, BETTER, [self._case(ORIGINAL)])
 
-        assert original_score == 0.5  # a original contra ela mesma empata, sem juiz
-        opt.avaliador_modo_b.assert_called_once_with(
-            skill_original=ORIGINAL, skill_otimizada=BETTER, regras_adicionais="regra do usuário"
-        )
-        assert approved
+        assert [call.kwargs for call in opt.avaliador_modo_b.call_args_list] == [
+            {"skill_original": ORIGINAL, "skill_otimizada": version, "regras_adicionais": "regra do usuário"}
+            for version in (ORIGINAL, BETTER)
+        ]
 
-    def test_original_na_raiz_nao_vai_ao_juiz(self, mock_optimizer_factory):
+    def test_original_e_filhos_sao_medidos_pelo_mesmo_juiz(self, mock_optimizer_factory):
+        """Com 0,5 fixo na original, um filho com 0,51 passaria pela guarda anti-regressão."""
         opt = mock_optimizer_factory(skill_original=ORIGINAL)
-        opt.avaliador_modo_b.reset_mock()
 
-        assert opt.simulation(ORIGINAL)[0] == 0.5
-        opt.avaliador_modo_b.assert_not_called()
+        assert opt.simulation(ORIGINAL)[0] == opt.simulation(BETTER)[0] > 0.5
+        assert opt.avaliador_modo_b.call_count == 2
 
 
 def _rewriter(text=BETTER):

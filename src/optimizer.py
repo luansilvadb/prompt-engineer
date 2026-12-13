@@ -77,7 +77,8 @@ class Optimizer:
     regras_adicionais: str = ""
     _proof: PracticalProof | None = None
     _proof_call_count: int = 0  # chamadas da prova prática na iteração; fora do teto de chamadas por iteração
-    _total_deadline: float = 0.0  # fim da otimização inteira; 0 = optimize() ainda não começou
+    _total_deadline: float = 0.0  # fim da busca e, depois dela, da prova final; 0 = optimize() ainda não começou
+    _delivered: MCTSNode | None = None  # a versão aprovada na prova final
 
     def __init__(
         self,
@@ -122,15 +123,15 @@ class Optimizer:
         self._simulation_cache: dict[str, Tuple[float, str]] = {}  # MCTS Expert: cache de simulação deduplicada
         self.transposition_table = TranspositionTable()  # MCTS Expert: Tabela de Transposição para fusão de nós DAG
         self.lock = threading.Lock()
-        # Pool reutilizável para timeouts LLM: cada iteração usa até 3 vagas na prova prática e 1 na geração.
+        # Pool reutilizável para timeouts LLM: cada iteração usa até 3 vagas na triagem e 1 na geração.
         self._llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=max(8, 4 * config.num_threads))
-        self._proven: list[MCTSNode] = []  # aprovados pela prova prática
+        self._proven: list[MCTSNode] = []  # aprovados na triagem
         if prova_pratica is not None:
             self._proof = PracticalProof(
                 prova_pratica,
                 skill_original,
                 submit=lambda fn, *args: self._submit(self._llm_executor, fn, *args),
-                time_left=self._remaining_time,
+                time_left=lambda cap: 0.0 if emitter.is_cancelled() else self._remaining_time(cap),
                 call_timeout=config.llm_timeout,
                 extra_rules=regras_adicionais,
                 on_call=self._count_proof_call,
@@ -256,8 +257,9 @@ class Optimizer:
         if self._emitter.is_cancelled():
             return 0.0, 'Cancelado pelo usuário.'
         try:
-            if instruction.strip() == self.skill_original.strip():
+            if self._proof is not None and instruction.strip() == self.skill_original.strip():
                 # Comparada consigo mesma, a original empata. O juiz já puniu esse empate com a nota mínima.
+                self._emitter.emit_log(f"    [Original] Recompensa obtida: {NEUTRAL_SCORE:.2f} (ponto de comparação)")
                 return NEUTRAL_SCORE, 'Skill original: ponto de comparação. A versão nova precisa responder melhor que ela.'
 
             # 1. Early Cut-Off Heurístico (MCTS Expert / Heavy Playout Shortcut)
@@ -342,11 +344,19 @@ class Optimizer:
 
         return False
 
-    def _node_score(self, node: MCTSNode) -> float:
-        """Nota mostrada ao usuário e ao reescritor. Com a prova prática, é a fração de pedidos vencidos."""
+    def _score(self, node: MCTSNode) -> float:
+        """Nota dada ao reescritor. Com a prova prática, é a fração de pedidos vencidos na triagem."""
         if self._proof is None:
             return float(node.q_value / max(1, node.visits))
         return node.gate_ab_score if node.parent else NEUTRAL_SCORE
+
+    def _screen_score(self, node: MCTSNode) -> float:
+        """Nota na tela. Com a prova prática, só a versão aprovada na prova final passa da original.
+
+        A triagem é metade da prova: 3 de 3 nela vale metade da nota da original."""
+        if self._proof is None or node.parent is None:
+            return self._score(node)
+        return 1.0 if node is self._delivered else self._score(node) * NEUTRAL_SCORE / 2
 
     def notify_node(self, node: MCTSNode):
         try:
@@ -358,7 +368,7 @@ class Optimizer:
                 critica=node.critica,
                 q_value=node.q_value,
                 visits=node.visits,
-                score=self._node_score(node),
+                score=self._screen_score(node),
                 mutation_strategy=node.mutation_strategy,
                 depth=node.depth,
                 job_id=self.job_id,
@@ -757,7 +767,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
         if self._proof is not None:
             verdict = self._proof.judge(instruction_mutada)
             self._emitter.emit_log(
-                f'    [Prova Prática] {"APROVADA" if verdict.approved else "RECUSADA"}. {verdict.note}'
+                f'    [Prova Prática] {"PASSOU" if verdict.approved else "RECUSADA"}. {verdict.note}'
             )
             return verdict.approved, NEUTRAL_SCORE, verdict.score
 
@@ -779,20 +789,27 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
             skill_original_case = case.parent_instruction or case.instruction
 
             # O feedback do caso é a crítica a uma candidata passada: não vale como regra para esta.
-            for instruction, scores in ((instruction_original, scores_original), (instruction_mutada, scores_mutada)):
-                if instruction.strip() == skill_original_case.strip():
-                    scores.append(NEUTRAL_SCORE)
-                    continue
-                try:
-                    reward, _ = funcao_de_recompensa(
-                        avaliador_modo_b=self.avaliador_modo_b,
-                        skill_original=skill_original_case,
-                        skill_otimizada=instruction,
-                        regras_adicionais=self.regras_adicionais
-                    )
-                    scores.append(reward)
-                except Exception:
-                    pass
+            try:
+                reward_orig, _ = funcao_de_recompensa(
+                    avaliador_modo_b=self.avaliador_modo_b,
+                    skill_original=skill_original_case,
+                    skill_otimizada=instruction_original,
+                    regras_adicionais=self.regras_adicionais
+                )
+                scores_original.append(reward_orig)
+            except Exception:
+                pass
+            
+            try:
+                reward_mut, _ = funcao_de_recompensa(
+                    avaliador_modo_b=self.avaliador_modo_b,
+                    skill_original=skill_original_case,
+                    skill_otimizada=instruction_mutada,
+                    regras_adicionais=self.regras_adicionais
+                )
+                scores_mutada.append(reward_mut)
+            except Exception:
+                pass
         
         if not scores_original or not scores_mutada:
             self._emitter.emit_log('    [Gate A/B] Falha ao avaliar casos. Só a checagem de preservação decide.')
@@ -853,29 +870,39 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
         for case in test_cases:
             skill_original_case = case.parent_instruction or case.instruction
 
-            for instruction, scores, defeitos in (
-                (instruction_original, scores_original, defeitos_original),
-                (instruction_mutada, scores_mutada, defeitos_mutada),
-            ):
-                if instruction.strip() == skill_original_case.strip():
-                    scores.append(NEUTRAL_SCORE)
-                    defeitos.append(0)
-                    continue
-                try:
-                    resultado = self.avaliador_modo_b(
-                        skill_original=skill_original_case,
-                        skill_otimizada=instruction,
-                        regras_adicionais=self.regras_adicionais
-                    )
-                    if not resultado.manteve_regras_criticas:
-                        scores.append(0.0)
-                    else:
-                        penalty = min(len(resultado.defeitos_encontrados) * 0.1, 0.5)
-                        scores.append(max(0.0, 1.0 - penalty))
-                    defeitos.append(len(resultado.defeitos_encontrados))
-                except Exception:
-                    pass
-
+            # O feedback do caso é a crítica a uma candidata passada: não vale como regra para esta.
+            # Avalia instrução original contra este caso de teste
+            try:
+                resultado_orig = self.avaliador_modo_b(
+                    skill_original=skill_original_case,
+                    skill_otimizada=instruction_original,
+                    regras_adicionais=self.regras_adicionais
+                )
+                if not resultado_orig.manteve_regras_criticas:
+                    scores_original.append(0.0)
+                else:
+                    penalty = min(len(resultado_orig.defeitos_encontrados) * 0.1, 0.5)
+                    scores_original.append(max(0.0, 1.0 - penalty))
+                defeitos_original.append(len(resultado_orig.defeitos_encontrados))
+            except Exception:
+                pass
+            
+            # Avalia instrução mutada contra este caso de teste
+            try:
+                resultado_mut = self.avaliador_modo_b(
+                    skill_original=skill_original_case,
+                    skill_otimizada=instruction_mutada,
+                    regras_adicionais=self.regras_adicionais
+                )
+                if not resultado_mut.manteve_regras_criticas:
+                    scores_mutada.append(0.0)
+                else:
+                    penalty = min(len(resultado_mut.defeitos_encontrados) * 0.1, 0.5)
+                    scores_mutada.append(max(0.0, 1.0 - penalty))
+                defeitos_mutada.append(len(resultado_mut.defeitos_encontrados))
+            except Exception:
+                pass
+        
         if not scores_original or not scores_mutada:
             self._emitter.emit_log('    [Post-Eval] Falha ao avaliar casos. Só a checagem de preservação decide.')
             return self._preserves_rules('Post-Eval', instruction_mutada, instruction_original), 0.0, 0.0, 0.0, 0.0
@@ -948,7 +975,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
             if self._emitter.is_cancelled():
                 break
 
-            nota = str(self._node_score(leaf))
+            nota = str(self._score(leaf))
 
             # ── Abordagem gradativa: força composição progressiva ──
             if tentativa == 1 and prev_was_isolated_rejected:
@@ -1528,7 +1555,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
         return False, fallback_raw
 
     def _commit_proven(self, child: MCTSNode) -> Tuple[bool, float]:
-        """Grava o filho aprovado pela prova prática com a nota dela, sem nova leitura do juiz.
+        """Grava o filho aprovado na triagem com a nota dela, sem nova leitura do juiz.
 
         Não olha o relógio: o que já foi provado vale mesmo que o tempo tenha acabado."""
         score = child.gate_ab_score
@@ -1543,7 +1570,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
         self._commit_iteration(child, score, child.feedback)
         self._last_iter_mult = child.multiplied_reward
         self._last_iter_shaped = child.shaped_reward
-        self._emitter.emit_log(f'    [Prova Prática] Recompensa obtida: {score:.2f}')
+        self._emitter.emit_log(f'    [Prova Prática] Candidata à prova final. Nota na triagem: {score:.2f}')
         return False, score
 
     def _run_mcts_iteration(self, root: MCTSNode) -> Tuple[bool, float]:
@@ -1909,26 +1936,57 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
 
         return best_node.instruction
 
-    def _best_proven(self, root: MCTSNode) -> str:
-        """A versão que venceu mais pedidos de exemplo (no empate, a mais curta) ou a original, com o motivo."""
-        if self._proven:
-            best = max(self._proven, key=lambda n: (n.gate_ab_score, -len(n.instruction)))
-            self._best_node = best
-            self._emitter.emit_log(
-                f'[+] Nova versão aprovada: respondeu melhor que a original em '
-                f'{round(best.gate_ab_score * REQUESTS)} de {REQUESTS} pedidos de exemplo.'
-            )
-            return best.instruction
+    def _prove_finalist(self, root: MCTSNode) -> str:
+        """Leva só a melhor da triagem (mais pedidos vencidos; no empate, a mais curta) à prova final.
+
+        Põe em ``_best_node`` quem vai ser entregue e devolve o veredito para o usuário. Se ela não passar, a
+        segunda colocada não é tentada: cada nova tentativa daria mais uma chance à sorte."""
         self._best_node = root
-        why = self._proof.why_none_won(
-            minutes=self.config.total_timeout_s / 60 if self._time_is_up() else None,
-            cancelled=self._emitter.is_cancelled(),
+        if not self._proven or self._emitter.is_cancelled():
+            return self._original_kept(self._proof.why_none_won(
+                minutes=self.config.total_timeout_s / 60 if self._time_is_up() else None,
+                cancelled=self._emitter.is_cancelled(),
+            ))
+        finalist = max(self._proven, key=lambda n: (n.gate_ab_score, -len(n.instruction)))
+        self._emitter.emit_log(
+            f'\n[*] Prova final: a melhor versão nova e a original respondem a {REQUESTS} pedidos que ninguém viu...'
         )
-        self._emitter.emit_log(f'[*] A skill original foi mantida: {why}')
-        return root.instruction
+        self._open_final_time()
+        verdict = self._proof.confirm(finalist.instruction)
+        self._emit_cost_event(self.config.max_iterations)
+        self._emitter.emit_log(
+            f'    [Prova Final] {"APROVADA" if verdict.approved else "RECUSADA"}: {verdict.note}'
+        )
+        finalist.feedback = f'{finalist.feedback}\nProva final: {verdict.note}'
+        if verdict.approved:
+            self._best_node = self._delivered = finalist
+            self._emitter.emit_log(f'    [Prova Final] Recompensa obtida: {self._screen_score(finalist):.2f}')
+        self.notify_node(finalist)
+        if verdict.approved:
+            return f'[+] Nova versão aprovada: {verdict.note.splitlines()[0]}'
+        if self._emitter.is_cancelled():
+            return self._original_kept(self._proof.why_none_won(cancelled=True))
+        return self._original_kept(verdict.note.splitlines()[0])
+
+    @staticmethod
+    def _original_kept(why: str) -> str:
+        return f'[*] A skill original foi mantida: {why}'
+
+    def _final_reserve(self) -> float:
+        """Segundos do teto total guardados para a prova final: uma rodada de respostas e uma de comparações."""
+        if self._proof is None:
+            return 0.0
+        return min(2 * self.config.llm_timeout, self.config.total_timeout_s / 4)
+
+    def _open_final_time(self) -> None:
+        """Libera o tempo guardado e um pool novo, para chamadas presas na busca não ocuparem as vagas da prova final."""
+        self._iteration_start_time = self._iteration_deadline = 0.0
+        self._total_deadline += self._final_reserve()
+        self._llm_executor.shutdown(wait=False, cancel_futures=True)
+        self._llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2 * REQUESTS)
 
     def _time_is_up(self) -> bool:
-        """O que resta do teto total não dá para mais uma versão."""
+        """O que resta para a busca não dá para mais uma versão."""
         return self._total_deadline - time.perf_counter() < self.config.min_time_for_gates_s + 60
 
     def _evaluate_root(self, root: MCTSNode, n_samples: int) -> None:
@@ -2097,7 +2155,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
 
     def optimize(self) -> str:
         cfg = self.config
-        self._total_deadline = time.perf_counter() + cfg.total_timeout_s
+        self._total_deadline = time.perf_counter() + cfg.total_timeout_s - self._final_reserve()
         self._emitter.emit_log('\n[+] Inicializando o pipeline MCTS RL customizado com refinamentos...')
         self._emitter.emit_log(f'    Config: γ={cfg.gamma}, C_ucb={cfg.c_param}, α_pw={cfg.progressive_alpha}, threshold={cfg.value_threshold}')
 
@@ -2109,14 +2167,19 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
             self._root = root
             can_search = True
             if self._proof is not None:
-                self._emitter.emit_log(f'[*] Criando {REQUESTS} pedidos de exemplo para comparar as versões na prática...')
+                self._emitter.emit_log(f'[*] Criando {2 * REQUESTS} pedidos de exemplo para comparar as versões na prática...')
                 can_search = self._proof.prepare()
             if can_search:
                 self._run_threaded_search(root)
+            verdict = self._prove_finalist(root) if self._proof is not None else ''
             self._log_final_stats()
 
             self._emitter.emit_log('\n=======================================================\n                OTIMIZAÇÃO CONCLUÍDA                   \n=======================================================\n')
-            final_instruction = self._best_proven(root) if self._proof else self._format_best_node(root)
+            if self._proof is not None:
+                self._emitter.emit_log(verdict)
+                final_instruction = self._best_node.instruction
+            else:
+                final_instruction = self._format_best_node(root)
             self._report_technical_errors()
             return final_instruction
         finally:

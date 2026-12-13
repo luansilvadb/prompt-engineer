@@ -123,9 +123,9 @@ class GeradorPedidosSignature(dspy.Signature):
     """Cria pedidos realistas que um usuário faria a um agente que segue a skill.
 
     Cada pedido será respondido uma única vez, sem ferramentas, arquivos ou internet: ponha no próprio
-    texto todo o contexto necessário (o plano, o código, os dados). Varie: um caso comum, um com pouca
-    informação e um que ponha à prova uma regra da skill. Escreva no mesmo idioma da skill. Não cite a
-    skill nem diga que é um teste."""
+    texto todo o contexto necessário (o plano, o código, os dados). Varie, sem repetir a situação: casos
+    comuns, casos com pouca informação e casos que ponham à prova uma regra da skill. Escreva no mesmo
+    idioma da skill. Não cite a skill nem diga que é um teste."""
     skill: str = dspy.InputField()
     quantidade: int = dspy.InputField()
     pedidos: list[str] = dspy.OutputField(desc="Exatamente a quantidade pedida, cada item com a mensagem completa do usuário.")

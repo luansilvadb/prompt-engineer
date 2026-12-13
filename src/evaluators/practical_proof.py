@@ -1,9 +1,13 @@
 """Prova prática: a skill nova responde melhor que a original?
 
-Cria 3 pedidos de exemplo uma única vez, usa a original e a candidata como instrução em cada um e
-mostra as duas respostas a um juiz que não sabe qual é qual. A candidata passa se vencer 2 dos 3;
-empate e erro de chamada não contam como vitória. Antes de gastar chamadas, tamanho e preservação
-(sem LLM) já barram a candidata mais longa que o dobro da original, traduzida ou sem uma regra.
+Cria 6 pedidos de exemplo uma única vez, usa a original e a versão nova como instrução em cada um e
+mostra as duas respostas a um juiz que não sabe qual é qual. Empate e erro de chamada não são vitória.
+
+1. Triagem (``judge``): toda candidata responde aos mesmos 3 pedidos e passa se vencer 2. Antes de gastar
+   chamadas, tamanho e preservação (sem LLM) barram a mais longa que o dobro da original, a traduzida e
+   a que perdeu uma regra. São muitas candidatas, então alguma passa por sorte.
+2. Prova final (``confirm``): só a melhor da triagem, nos outros 3 pedidos, com cada par de respostas
+   julgado nas duas ordens. Precisa vencer tudo.
 """
 
 import random
@@ -19,10 +23,10 @@ from src.evaluators.preservation import check_preservation
 from src.experience_store import hash_instruction
 from src.utils.fresh_answers import fresh_answers
 
-REQUESTS = 3
-WINS_NEEDED = 2
+REQUESTS = 3  # em cada etapa
+WINS_NEEDED = 2  # na triagem; a prova final exige todos
 MAX_SIZE_RATIO = 2
-# Nota da original: empata consigo mesma. Candidata aprovada tem 2/3 ou 1, sempre acima.
+# Nota da original: empata consigo mesma. Quem passa na triagem tem 2/3 ou 1, sempre acima.
 NEUTRAL_SCORE = 0.5
 
 _WIN, _TIE, _LOSS, _ERROR = "venceu", "empatou", "perdeu", "erro"
@@ -80,32 +84,38 @@ class PracticalProof:
         self._rng = rng or random.Random()
 
         self._requests: list[str] = []
+        self._reserved: list[str] = []  # ninguém responde a estes antes da prova final
         self._original_answers: dict[str, str] = {}
         self._lock = threading.Lock()
         self._verdicts: dict[str, Verdict] = {}
         self._refused: Counter[str] = Counter()
 
     def prepare(self) -> bool:
-        """Cria os pedidos e responde a cada um com a original. Falso se não houver 3 pedidos para usar."""
+        """Cria os pedidos e responde aos da triagem com a original. Falso se não houver para as duas etapas."""
+        found: dict[str, None] = {}
         for _ in range(3):
             try:
                 with fresh_answers():
-                    found = self._wait(self._submit(self._call, self._agent.gerar_pedidos, self._original, REQUESTS))
+                    new = self._wait(self._submit(self._call, self._agent.gerar_pedidos, self._original, 2 * REQUESTS))
             except Exception:
                 continue
-            requests = list(dict.fromkeys(r.strip() for r in found if isinstance(r, str) and r.strip()))
-            if len(requests) >= REQUESTS:
-                self._requests = requests[:REQUESTS]
+            found |= dict.fromkeys(r.strip() for r in new if isinstance(r, str) and r.strip())
+            if len(found) >= 2 * REQUESTS:
                 break
+        else:
+            return False
+        # Um para cada etapa, alternando: o modelo costuma agrupar os pedidos por tipo.
+        requests = list(found)[: 2 * REQUESTS]
+        self._requests, self._reserved = requests[::2], requests[1::2]
         for future in [self._submit(self._answer_original, r) for r in self._requests]:
             try:
                 self._wait(future)
             except Exception:
                 continue  # a comparação tenta de novo
-        return bool(self._requests)
+        return True
 
     def judge(self, candidate: str) -> Verdict:
-        """Veredito da candidata. O mesmo texto nunca é comparado de novo: repetir o sorteio daria sorte a ele."""
+        """Triagem da candidata. O mesmo texto nunca é comparado de novo: repetir o sorteio daria sorte a ele."""
         key = hash_instruction(candidate)
         with self._lock:
             if key in self._verdicts:
@@ -119,8 +129,44 @@ class PracticalProof:
                 self._refused[kind] += 1
         return verdict
 
+    def confirm(self, finalist: str) -> Verdict:
+        """Prova final, uma vez por otimização: pedidos e respostas novos, e cada par julgado nas duas ordens.
+
+        Vence o pedido quem vence nas duas, e aprova só quem vence os 3. Assim, o juiz que prefere sempre
+        o mesmo lado nunca aprova, e o que responde ao acaso aprova no máximo 1 em 64. A primeira linha da
+        nota completa a frase "nova versão aprovada: ..." ou "a original foi mantida: ..."."""
+        try:
+            with fresh_answers():
+                asked = [
+                    (r, self._submit(self._answer, self._original, r), self._submit(self._answer, finalist, r))
+                    for r in self._reserved
+                ]
+                answered = [(r, self._wait(old), self._wait(new)) for r, old, new in asked]
+                duels = [
+                    self._submit(self._duel, r, old, new, new_is_a)
+                    for r, old, new in answered
+                    for new_is_a in (True, False)
+                ]
+                results = [self._wait(duel) for duel in duels]
+        except Exception as e:
+            why = "não deu tempo de terminar" if isinstance(e, TimeoutError) else "o modelo falhou durante"
+            return Verdict(False, 0.0, f"{why} a prova final da melhor versão.\n- {str(e)[:200] or type(e).__name__}")
+        pairs = list(zip(results[::2], results[1::2], strict=True))
+        wins = sum(first == second == _WIN for (first, _), (second, _) in pairs)
+        approved = wins == REQUESTS
+        notes = "\n".join(
+            f"- Pedido {i}: {first} e {second}. {why} {why_again}"
+            for i, ((first, why), (second, why_again)) in enumerate(pairs, 1)
+        )
+        summary = (
+            f"respondeu melhor que a original nos {REQUESTS} pedidos da prova final, nas duas ordens de leitura."
+            if approved
+            else f"a melhor versão venceu só {wins} de {REQUESTS} pedidos da prova final, e precisava vencer todos."
+        )
+        return Verdict(approved, wins / REQUESTS, f"{summary}\n{notes}")
+
     def why_none_won(self, *, minutes: float | None = None, cancelled: bool = False) -> str:
-        """Por que a original foi mantida. ``minutes``: o teto, quando foi ele que encerrou a busca."""
+        """Por que nenhuma passou na triagem. ``minutes``: o teto, quando foi ele que encerrou a busca."""
         if cancelled:
             return "a otimização foi cancelada."
         if not self._requests:
@@ -131,7 +177,7 @@ class PracticalProof:
             return f"{limit}nenhuma versão nova chegou a ser gerada."
         reasons = "; ".join(f"{n} {_REFUSED[kind][n > 1]}" for kind, n in self._refused.most_common())
         tested = "1 versão nova testada" if total == 1 else f"{total} versões novas testadas"
-        return f"{limit}{tested}, nenhuma aprovada: {reasons}."
+        return f"{limit}{tested}, nenhuma passou na triagem: {reasons}."
 
     def _decide(self, candidate: str) -> tuple[str, Verdict]:
         """(motivo da recusa ou "", veredito)."""
@@ -161,7 +207,7 @@ class PracticalProof:
         verdict = Verdict(
             approved,
             count[_WIN] / REQUESTS,
-            f"Respondeu melhor que a original em {count[_WIN]} de {REQUESTS} pedidos de exemplo.\n{notes}",
+            f"Triagem: respondeu melhor que a original em {count[_WIN]} de {REQUESTS} pedidos de exemplo.\n{notes}",
         )
         if approved:
             return "", verdict
@@ -171,9 +217,12 @@ class PracticalProof:
     def _compare_on(self, candidate: str, request: str) -> tuple[str, str]:
         original_answer = self._answer_original(request)
         new_answer = self._answer(candidate, request)
+        return self._duel(request, original_answer, new_answer, self._rng.random() < 0.5)
+
+    def _duel(self, request: str, original_answer: str, new_answer: str, new_is_a: bool) -> tuple[str, str]:
+        """(quem venceu para a versão nova, motivo do juiz)."""
         if new_answer.strip() == original_answer.strip():
             return _TIE, "As duas respostas são iguais."
-        new_is_a = self._rng.random() < 0.5
         a, b = (new_answer, original_answer) if new_is_a else (original_answer, new_answer)
         result = self._call(self._agent.comparar, self._objective, request, a, b)
         new_side, original_side = ("A", "B") if new_is_a else ("B", "A")
