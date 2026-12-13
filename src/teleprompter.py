@@ -9,11 +9,10 @@ import dspy.teleprompt
 
 from src.config import JUDGE_PATH, MODELS_DIR, get_drift_thresholds
 from src.drift.cache import load_drift_cache, save_drift_cache
-from src.drift.exceptions import DriftMeasurementError
 from src.drift.gate import avaliar_candidato
 from src.drift.golden import GoldenSet
 from src.drift.metrics import medir_drift
-from src.drift.models import DriftReport, DriftThresholds
+from src.drift.models import DriftMeasurementError, DriftReport, DriftThresholds
 from src.drift.runner import JudgeProbeRunner
 from src.experience_store import SqliteExperienceStore
 from src.infrastructure.dspy_impl import DEFAULT_RULES, JudgeModule

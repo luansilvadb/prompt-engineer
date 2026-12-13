@@ -83,10 +83,3 @@ def get_container() -> Container:
             else:
                 print(f"[Container] Health check FAILED: {err}", file=sys.stderr)
         return _container_instance
-
-
-def reset_container() -> None:
-    """Esquece o container do processo (uso em testes)."""
-    global _container_instance
-    with _container_lock:
-        _container_instance = None

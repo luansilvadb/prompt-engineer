@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.drift.exceptions import DriftMeasurementError
+from src.drift.models import DriftMeasurementError
 from src.experience_store import SqliteExperienceStore
 from src.teleprompter import (
     _build_trainset,

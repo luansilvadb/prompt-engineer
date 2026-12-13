@@ -673,7 +673,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
     def _accept(self, leaf: MCTSNode, text: str, critica: str, strategy: str, name: str, score: float) -> MCTSNode:
         self._log(f"    [Checkpoint Incremental] Gate A/B aprovado: score={score:.3f}, strat={name}")
         child = self._create_child_node(leaf, text, critica, strategy)
-        child.gate_ab_score = child.gate_post_eval_score = score
+        child.gate_ab_score = score
         self._log(
             f"    [Checkpoint Incremental] Post-Eval aprovado: score={score:.3f} "
             f"(completo: A/B={score:.3f}, Post-Eval={score:.3f})"
@@ -776,7 +776,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
             "strategy": child.mutation_strategy,
             "depth": child.depth,
             "gate_ab_score": child.gate_ab_score,
-            "gate_post_eval_score": child.gate_post_eval_score,
+            "gate_post_eval_score": child.gate_ab_score,
             "timestamp": _utc_now(),
             "iteration": self._expand_count,
         }

@@ -1,16 +1,9 @@
 """Políticas de seleção: qual filho a busca visita a seguir."""
 
 import math
-from typing import Protocol
 
 from src.domain.config import MCTSConfig
 from src.domain.mcts import MCTSNode
-
-
-class ISelectionPolicy(Protocol):
-    def select(
-        self, node: MCTSNode, config: MCTSConfig, bandit_stats: dict[str, float] | None = None
-    ) -> MCTSNode | None: ...
 
 
 def _with_prior(q: float, child: MCTSNode, config: MCTSConfig) -> float:
@@ -27,7 +20,7 @@ def _with_rave(q: float, child: MCTSNode, parent_visits: int, config: MCTSConfig
     return (1 - beta) * q + beta * strategy_means[child.mutation_strategy]
 
 
-class _Policy:
+class SelectionPolicy:
     def select(
         self, node: MCTSNode, config: MCTSConfig, bandit_stats: dict[str, float] | None = None
     ) -> MCTSNode | None:
@@ -42,7 +35,7 @@ class _Policy:
         raise NotImplementedError
 
 
-class PUCTPolicy(_Policy):
+class PUCTPolicy(SelectionPolicy):
     """PUCT (AlphaZero) com RAVE e progressive bias (Chaslot et al.)."""
 
     def _value(self, child: MCTSNode, parent_visits: int, config: MCTSConfig, strategy_means: dict) -> float:
@@ -54,7 +47,7 @@ class PUCTPolicy(_Policy):
         return q + exploration + config.c_bias * child.prior / (1 + visits)
 
 
-class UCB1Policy(_Policy):
+class UCB1Policy(SelectionPolicy):
     def _value(self, child: MCTSNode, parent_visits: int, config: MCTSConfig, strategy_means: dict) -> float:
         if child.visits == 0:
             return math.inf
@@ -62,7 +55,7 @@ class UCB1Policy(_Policy):
         return q + config.c_param * math.sqrt(math.log(parent_visits) / child.visits)
 
 
-class UCB1TunedPolicy(_Policy):
+class UCB1TunedPolicy(SelectionPolicy):
     """UCB1-Tuned (Auer et al., 2002): explora mais os filhos de recompensa instável. Com RAVE."""
 
     def _value(self, child: MCTSNode, parent_visits: int, config: MCTSConfig, strategy_means: dict) -> float:
@@ -76,6 +69,6 @@ class UCB1TunedPolicy(_Policy):
         return q + config.c_param * math.sqrt(math.log(parent_visits) / visits * min(0.25, spread))
 
 
-def create_selection_policy(config: MCTSConfig) -> ISelectionPolicy:
+def create_selection_policy(config: MCTSConfig) -> SelectionPolicy:
     policies = {"puct": PUCTPolicy, "ucb1_tuned": UCB1TunedPolicy, "ucb1": UCB1Policy}
     return policies[config.selection_policy]()

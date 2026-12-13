@@ -4,8 +4,7 @@ from pathlib import Path
 
 import dspy
 
-from src.drift.exceptions import DriftMeasurementError
-from src.drift.models import GoldenProbe, ProbeMeasurement
+from src.drift.models import DriftMeasurementError, GoldenProbe, ProbeMeasurement
 from src.infrastructure.dspy_impl import AvaliadorModoBSignature, JudgeModule, ask_judge
 from src.signatures import AvaliacaoModoB
 

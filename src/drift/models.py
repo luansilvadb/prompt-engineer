@@ -7,6 +7,10 @@ from dataclasses import asdict, dataclass, field
 from src.signatures import SCORE_WEIGHTS, Avaliacao, calcular_composite
 
 
+class DriftMeasurementError(Exception):
+    """A medição do juiz não terminou: modelo fora do ar, resposta ilegível ou golden set vazio."""
+
+
 @dataclass(frozen=True)
 class ProbeExpectation:
     """Notas esperadas, aproximadas: o que precisa estar certo é a ordem entre os probes."""

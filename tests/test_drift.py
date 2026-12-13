@@ -5,10 +5,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.drift.cache import load_drift_cache, save_drift_cache
-from src.drift.exceptions import DriftMeasurementError
 from src.drift.golden import GoldenSet
 from src.drift.metrics import _compute_ranks, _spearman_rank_correlation, medir_drift
 from src.drift.models import (
+    DriftMeasurementError,
     DriftReport,
     DriftThresholds,
     GoldenProbe,

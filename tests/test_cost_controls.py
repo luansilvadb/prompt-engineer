@@ -118,7 +118,7 @@ class TestBanditCostTracking:
 class TestCheckpoint:
     def _commit(self, opt, root, text, score):
         child = MCTSNode(text, parent=root, mutation_strategy='mutador_cognitivo', depth=1)
-        child.gate_ab_score = child.gate_post_eval_score = score
+        child.gate_ab_score = score
         opt._commit_proven(child)
 
     def test_only_a_better_score_replaces_the_checkpoint(self, mock_optimizer_factory, monkeypatch, tmp_path):

@@ -33,7 +33,6 @@ class MCTSNode:
         self.virtual_losses = 0  # threads que estão trabalhando abaixo deste nó
         self.raw_reward = 0.0
         self.gate_ab_score = 0.0
-        self.gate_post_eval_score = 0.0
         self.is_sufficient = False
 
         self.tried_strategies: set[str] = set()

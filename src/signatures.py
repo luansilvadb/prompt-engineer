@@ -92,16 +92,8 @@ def _validate_raciocinio(raciocinio_str: str) -> None:
 
 @dataclass
 class Avaliacao:
-    """
-    manteve_regras_criticas: True se nenhuma regra comportamental vital (inclusive as regras adicionais) foi omitida. False caso contrário.
-    nota_clareza: Nota de 0 a 100 avaliando se a instrução é clara e direta.
-    nota_formatacao: Nota de 0 a 100 avaliando o uso de markdown, listas e negritos.
-    nota_robustez: Nota de 0 a 100 avaliando a imunidade a 'lost in the middle' e ambiguidades.
-    nota_densidade_informacional: Nota de 0 a 100 avaliando a razão sinal/ruído — penaliza verbosidade vazia e repetição sem valor.
-    nota_acionabilidade: Nota de 0 a 100 avaliando se as instruções são claras o suficiente para um agente de IA executar sem ambiguidade.
-    nota_anti_fragilidade: Nota de 0 a 100 avaliando se a skill resiste a edge cases, inputs adversariais e contextos ambíguos.
-    feedback_detalhado: Explicação detalhada dos pontos fortes e fracos, justificando as notas.
-    """
+    """Notas de 0 a 100 dadas pelo juiz; ``AvaliadorModoBSignature`` diz o que cada campo mede."""
+
     manteve_regras_criticas: bool
     nota_clareza: float
     nota_formatacao: float
@@ -121,11 +113,9 @@ class Avaliacao:
                 raise ValueError("A nota deve estar rigorosamente entre 0 e 100.")
             setattr(self, name, nota)
 
+
 @dataclass
 class AvaliacaoModoB(Avaliacao):
-    """
-    defeitos_encontrados: Lista de strings enumerando violações, paradoxos e ambiguidades detectadas.
-    """
     defeitos_encontrados: list[str]
 
 

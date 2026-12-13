@@ -489,7 +489,7 @@ def _note_logging():
 def forget(dspy):
     """Volta ao estado de um processo recém-aberto: cache e dono da configuração do DSPy, embeddings, contêiner."""
     from src.evaluators import check_preservation, semantic
-    from src.infrastructure.container import reset_container
+    from src.infrastructure import container
 
     dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
     settings = sys.modules["dspy.dsp.utils.settings"]  # dspy.settings é o objeto, não o módulo
@@ -497,4 +497,4 @@ def forget(dspy):
     settings.config_owner_thread_id = settings.config_owner_async_task = None
     semantic._vectors.clear()
     check_preservation.cache_clear()
-    reset_container()
+    container._container_instance = None

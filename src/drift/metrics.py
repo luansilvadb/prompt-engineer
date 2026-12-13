@@ -4,8 +4,7 @@ import statistics
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
-from src.drift.exceptions import DriftMeasurementError
-from src.drift.models import DriftReport, DriftThresholds, GoldenProbe, ProbeMeasurement
+from src.drift.models import DriftMeasurementError, DriftReport, DriftThresholds, GoldenProbe, ProbeMeasurement
 from src.evaluators.buzzwords import STYLE_BUZZWORDS
 
 MAX_WORKERS = 4  # acima disso, o provedor começa a recusar por limite de uso
