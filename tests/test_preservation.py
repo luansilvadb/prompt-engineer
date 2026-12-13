@@ -220,6 +220,41 @@ def test_copia_que_ainda_diz_a_regra_em_outra_frase_passa():
     assert check_preservation(original, original.replace("Não use veneno. ", "")).approved
 
 
+@pytest.mark.parametrize(
+    "regra, aprovada",
+    [("Toda medida precisa de unidade.", True), ("Toda medida precisa de conferência.", False), ("Devolva toda medida.", False)],
+    ids=["dita de outro jeito", "fala de outra coisa", "outro verbo"],
+)
+def test_copia_so_pode_tirar_a_regra_que_outra_frase_diz_com_outras_palavras(regra, aprovada):
+    original = f"{regra} Escreva a unidade de toda medida. Seja breve e direto."
+    assert check_preservation(original, original.replace(f"{regra} ", "")).approved is aprovada
+
+
+@pytest.mark.parametrize(
+    "titulo, papel, aprovada",
+    [
+        ("# Tradutor de receitas", "Você traduz receitas.", True),
+        ("# Recipe translation assistant", "You help people translate recipes.", True),
+        ("# Tradutor de receitas", "Você traduz receitas medindo tudo em gramas.", False),
+        ("# Tradutor de receitas", "Você só traduz receitas.", False),
+        ("# Tradutor de receitas", "Traduza as receitas.", False),
+    ],
+    ids=["pt", "en", "diz mais que o título", "limita o papel", "ordem"],
+)
+@pytest.mark.parametrize("nova", ["", "- Serve 4 pessoas / serves 4 people.\n"], ids=["só cópias", "com frase nova"])
+def test_frase_de_papel_que_o_titulo_ja_diz_pode_sair(titulo, papel, aprovada, nova):
+    regras = "- 180 °C\n- `forno.md`\n- Sal / salt\n"
+    result = check_preservation(f"{titulo}\n\n{papel}\n\n{regras}", f"{titulo}\n\n{regras}{nova}")
+    assert result.approved is aprovada, result.reason
+
+
+@pytest.mark.parametrize("pede", ["Deleting a branch requires asking first.", "A branch is deleted only after asking.", "Delete it once you have asked."])
+def test_pedir_antes_continua_sendo_aprovacao(pede):
+    original = "Ask before deleting a branch. List the branches."
+    assert "aprovação perdida" not in check_preservation(original, f"List the branches. {pede}").reason
+    assert "aprovação perdida" in check_preservation(original, "List the branches. Delete the stale ones.").reason
+
+
 def test_titulo_e_proibicao_copiados_nao_escondem_a_proibicao_apagada():
     """O título cita o assunto e há uma proibição embaixo, mas ela é outra, que já estava lá."""
     original = "# Fotos dos hóspedes\n\n- Nunca publique fotos dos hóspedes.\n- Não grave áudio.\n- Peça o nome na chegada.\n"

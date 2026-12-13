@@ -312,9 +312,16 @@ WAITS = any_word(
 )
 APPROVAL_SHOWN = re.compile(
     r"\b(?:aprov|autoriz|aval\b|ok\b|confirm|libera|aceit|concord|assin|permiss|consent|sinal verde|de acordo|sim\b|pare\b|pergunt(?:e|em|ar)\b"
-    r"|(?:resposta|retorno) (?:d\w+|por)\b|approv|authoriz|sign|agree|permi[ts]|accept|go-ahead|green light|yes\b|stop\b|ask\b|asks\b|check with\b"
+    r"|(?:resposta|retorno) (?:d\w+|por)\b|approv|authoriz|sign|agree|permi[ts]|accept|go-ahead|green light|yes\b|stop\b|ask(?:s|ed|ing)?\b|check with\b"
     r"|(?:reply|replies|answer) (?:from|of|by)\b|(?:her|his|their) (?:reply|answer)|clearance)"
 )
+# "Você ajuda o usuário a revisar contratos": do papel, só "revisar contratos" diz alguma coisa.
+ROLE_WORD = re.compile(
+    r"(?:(?:ajud|auxili|assist|trabalh|especialist)\w*|responsave(?:l|is)|usuari[oa]s?|pessoas?"
+    r"|help(?:s|ing)?|work(?:s|ing)?|responsible|experts?|users?|people)$"
+)
+# "Toda afirmação precisa de fonte" e "cite a fonte de toda afirmação": o verbo só diz que é obrigatório.
+NEED_WORD = re.compile(r"(?:precis(?:a|am)|necessit(?:a|am)|necessari[oa]s?|exigem?|requer(?:em)?|needs?|needed|requires?|required|necessary)$")
 # "Responda só X e mais nada": a saída não aceita acréscimo.
 OUTPUT_ONLY = re.compile(
     r"\b(?:(?:e|and) (?:mais nada|nada mais|nothing (?:else|more))|nada alem d\w+|nothing but|sem (?:mais nada|nenhum outro texto)"

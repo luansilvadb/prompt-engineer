@@ -778,7 +778,7 @@ def _check_rules(
     says = fresh | np.array([not u.heading for u in candidate], dtype=bool)  # título copiado já estava lá com a regra
     violations, doubts = [], []
     for unit, own in zip(original, _own_words(original), strict=True):
-        if not _is_checked(unit) or _as_copied(unit) in copies:
+        if not _is_checked(unit) or _as_copied(unit) in copies or _is_role_in_title(unit, candidate):
             continue
         if best(index.coverage(unit.words, weights, 1, says)) >= SAME_RULE_COVERAGE and not unit.prohibits:
             continue
@@ -802,10 +802,22 @@ def _check_deleted(original: list[_Unit], candidate: list[_Unit]) -> list[Violat
         for unit in original
         if _is_checked(unit)
         and _as_copied(unit) not in copies
-        and not any(
-            u.prohibits == unit.prohibits and not u.heading and all(_found(w, u.words) for w in unit.words) for u in candidate
-        )
+        and not _is_role_in_title(unit, candidate)
+        and not any(u.prohibits == unit.prohibits and not u.heading and _says_all(u.words, unit, lex.NEED_WORD) for u in candidate)
     ]
+
+
+def _says_all(words: tuple[str, ...], unit: _Unit, empty: re.Pattern[str]) -> bool:
+    """``words`` tem todas as palavras da regra, fora as vazias de significado."""
+    needed = [w for w in unit.words if not empty.match(w)]
+    return bool(needed) and all(_found(w, words) for w in needed)
+
+
+def _is_role_in_title(unit: _Unit, candidate: list[_Unit]) -> bool:
+    """"Você revisa contratos." debaixo de "# Revisor de contratos": o título da candidata já diz o papel."""
+    if not _PERSONA.match(unit.norm) or _is_strong(unit) or _is_limited(unit):
+        return False
+    return any(u.heading and _says_all(u.words, unit, lex.ROLE_WORD) for u in candidate)
 
 
 _OWN_GONE = "o que é só dela sumiu"
