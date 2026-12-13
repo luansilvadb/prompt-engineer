@@ -220,6 +220,25 @@ def test_copia_que_ainda_diz_a_regra_em_outra_frase_passa():
     assert check_preservation(original, original.replace("Não use veneno. ", "")).approved
 
 
+EXAMES = "- Nunca informe resultado de exame por telefone.\n- Não agende aos domingos.\n- Anote o convênio.\n"
+COMMITS = "- Never include tokens in the commit message.\n- Do not rewrite history.\n- Sign every commit.\n"
+
+
+@pytest.mark.parametrize(
+    "original, titulo, resto, proibicao",
+    [
+        (EXAMES, "## Exames", "- Não há agendamento aos domingos.\n- O convênio é anotado.\n", "- Resultado: nunca por aqui.\n"),
+        (EXAMES, "## Telefone", "- Não há agendamento aos domingos.\n- O convênio é anotado.\n", "- Nunca dê resultado.\n"),
+        (COMMITS, "# Commit messages", "- History is never rewritten.\n- Every commit is signed.\n", "- Tokens never go here.\n"),
+    ],
+    ids=["exames", "telefone", "inglês"],
+)
+def test_titulo_novo_com_outra_proibicao_reescrita_nao_prova_a_apagada(original, titulo, resto, proibicao):
+    """A proibição embaixo do título é a outra, dita de novo; só uma que sobra pode ser a que falta."""
+    assert "proibição perdida" in check_preservation(original, f"{titulo}\n\n{resto}").reason
+    assert check_preservation(original, f"{titulo}\n\n{proibicao}{resto}").approved
+
+
 @pytest.mark.parametrize(
     "regra, aprovada",
     [("Toda medida precisa de unidade.", True), ("Toda medida precisa de conferência.", False), ("Devolva toda medida.", False)],

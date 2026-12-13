@@ -776,6 +776,9 @@ def _check_rules(
     copies = _copies(original, candidate)
     fresh = np.array([_as_copied(u) not in copies for u in candidate], dtype=bool)
     says = fresh | np.array([not u.heading for u in candidate], dtype=bool)  # título copiado já estava lá com a regra
+    # "Não há agendamento aos domingos" já responde por outra proibição: não é a que o título novo anuncia.
+    claims = {id(u): index.coverage(u.words, weights) >= SAME_RULE_COVERAGE for u in original if u.prohibits}
+    claimed = sum((c.astype(int) for c in claims.values()), np.zeros(len(candidate), dtype=int))
     violations, doubts = [], []
     for unit, own in zip(original, _own_words(original), strict=True):
         if not _is_checked(unit) or _as_copied(unit) in copies or _is_role_in_title(unit, candidate):
@@ -785,7 +788,8 @@ def _check_rules(
         scores = [index.coverage(unit.words, weights, size, fresh) for size in range(1, WINDOW + 1)]
         found = max(best(s) for s in scores)
         if unit.prohibits:
-            violations += _check_prohibition(unit, own, scores, limited, fresh, candidate, index, weights)
+            unclaimed = fresh & (claimed == claims[id(unit)])
+            violations += _check_prohibition(unit, own, scores, limited, unclaimed, candidate, index, weights)
             continue
         if found < (RULE_COVERAGE if _is_strong(unit) else STEP_COVERAGE):
             violations.append(Violation(_lost_kind(unit), unit.text, f"cobertura {found:.0%}"))
@@ -946,7 +950,7 @@ def _check_prohibition(
     own: tuple[str, ...],
     scores: list[np.ndarray],
     limited: np.ndarray,
-    fresh: np.ndarray,
+    unclaimed: np.ndarray,
     candidate: list[_Unit],
     index: ConceptIndex,
     weights: dict[str, float],
@@ -969,7 +973,7 @@ def _check_prohibition(
     same = index.coverage(forbidden, weights) >= SAME_RULE_COVERAGE  # "não dê bronca: pergunte o motivo"
     if (same & limited & (about | (not own))).any():
         return []
-    if _limited_under_title(about, limited & fresh, candidate):
+    if _limited_under_title(about, limited & unclaimed, candidate):
         return []
     headings = np.array([u.heading for u in candidate], dtype=bool)
     found = max(best(score) for score in scores)
