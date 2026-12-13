@@ -12,16 +12,12 @@ import threading
 import time
 import uuid
 from collections import Counter, deque
+from collections.abc import Callable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 
-from src.domain.agent_interfaces import (
-    IMutadorCognitivoAgent,
-    IProvaPratica,
-    ISelfReflectiveAgent,
-    IStrategyDiscoverer,
-)
+from src.domain.agent_interfaces import IProvaPratica
 from src.domain.config import MCTSConfig
 from src.domain.events import CostEventPayload, IJobEventEmitter, NodeEventPayload
 from src.domain.mcts import MCTSNode
@@ -56,9 +52,9 @@ class Optimizer:
         skill_original: str,
         config: MCTSConfig,
         emitter: IJobEventEmitter,
-        strategy_discoverer: IStrategyDiscoverer,
-        agent: ISelfReflectiveAgent,
-        agent_cognitivo: IMutadorCognitivoAgent,
+        strategy_discoverer: Callable,
+        agent: Callable,
+        agent_cognitivo: Callable,
         experience_store: SqliteExperienceStore,
         bandit: MutationBandit,
         strategy_registry: StrategyRegistry,
@@ -470,7 +466,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
             output = MutadorCognitivoOutput(nova_instrucao=predicao.nova_instrucao)
             if output.auto_fix:
                 self._log("    [Auto-Reparo] Seções cognitivas ausentes foram injetadas automaticamente.")
-                object.__setattr__(predicao, "nova_instrucao", output.nova_instrucao)
+                predicao.nova_instrucao = output.nova_instrucao
         except Exception as e:
             self._error(f"[!] nova_instrucao secoes cognitivas invalidas: {e}")
 

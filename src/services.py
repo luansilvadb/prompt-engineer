@@ -47,9 +47,9 @@ def _create_emitter(job_id: str, job: JobState, loop) -> JobEventEmitter:
     )
 
 
-def _run_bg_compiler(lm) -> None:
+def _run_bg_compiler() -> None:
     try:
-        compilar_avaliador(lm=lm)
+        compilar_avaliador()
     except Exception as e:
         print(f"[!] Erro ao rodar compilação em background: {e}")
 
@@ -92,7 +92,7 @@ class OptimizationService:
                 best = optimizer.optimize()
             self._finish(job_id, job, best, emitter, time.time() - start)
             if job.status == "completed":
-                threading.Thread(target=_run_bg_compiler, args=(lm,), daemon=True).start()
+                threading.Thread(target=_run_bg_compiler, daemon=True).start()
         except Exception as e:
             if job.status != "cancelled":
                 emitter.emit_error(f"\n[!] Erro fatal durante a execução: {e}")

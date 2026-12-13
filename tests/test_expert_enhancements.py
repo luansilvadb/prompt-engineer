@@ -43,8 +43,6 @@ def test_teleprompt_quality_metric(tmp_path):
             assert captured_metric is not None
 
             # Testar casos do quality_metric
-            assert captured_metric(None, None) is False
-
             pred_invalid_rule = MagicMock()
             pred_invalid_rule.manteve_regras_criticas = False
             assert captured_metric(None, pred_invalid_rule) is False

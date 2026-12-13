@@ -11,14 +11,15 @@ Cobre:
 from dataclasses import replace
 from unittest.mock import MagicMock
 
-from src.domain.agent_interfaces import DiscoveredStrategy
+import dspy
+
 from src.domain.mcts import MCTSNode
 
 
 def test_discover_strategy_handles_none_nome_estrategia(mock_optimizer_factory):
     """Quando o LLM retorna nome_estrategia=None, a descoberta cai na primeira estratégia conhecida, sem crash."""
     opt = mock_optimizer_factory()
-    opt.strategy_discoverer.return_value = DiscoveredStrategy(nome_estrategia=None, prompt_estrategia="algum prompt")
+    opt.strategy_discoverer.return_value = dspy.Prediction(nome_estrategia=None, prompt_estrategia="algum prompt")
     opt.mutation_bandit.select = MagicMock(return_value='__DISCOVER__')
 
     result = opt._pick_strategy(MCTSNode("skill original", feedback="feedback"))

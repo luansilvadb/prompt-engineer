@@ -7,12 +7,11 @@ from typing import Any
 from src.domain.config import MCTSConfig, load_mcts_config
 from src.experience_store import SqliteExperienceStore
 from src.infrastructure.dspy_impl import (
-    DSPyAvaliadorModoB,
-    DSPyMutadorCognitivoAgent,
     DSPyProvaPratica,
-    DSPySelfReflectiveAgent,
-    DSPyStrategyDiscoverer,
-    load_avaliador,
+    check_compiled_judge,
+    cognitive_agent,
+    reflective_agent,
+    strategy_discoverer,
 )
 from src.mutation_strategies.bandit import MutationBandit
 from src.mutation_strategies.registry import StrategyRegistry
@@ -20,22 +19,18 @@ from src.mutation_strategies.registry import StrategyRegistry
 
 class Container:
     def __init__(self) -> None:
-        load_avaliador()
+        check_compiled_judge()
         self._config = load_mcts_config()
-        self._avaliador_modo_b = DSPyAvaliadorModoB()
         self._agents = {
-            "strategy_discoverer": DSPyStrategyDiscoverer(),
-            "agent": DSPySelfReflectiveAgent(),
-            "agent_cognitivo": DSPyMutadorCognitivoAgent(),
+            "strategy_discoverer": strategy_discoverer(),
+            "agent": reflective_agent(),
+            "agent_cognitivo": cognitive_agent(),
             "prova_pratica": DSPyProvaPratica(),
         }
         self._experience_store: SqliteExperienceStore | None = None
 
     def get_config(self) -> MCTSConfig:
         return self._config
-
-    def get_avaliador_modo_b(self) -> DSPyAvaliadorModoB:
-        return self._avaliador_modo_b
 
     def get_experience_store(self) -> SqliteExperienceStore:
         if self._experience_store is None:

@@ -1,21 +1,18 @@
-import dspy
-import re
+"""Tudo que o programa pede ao modelo: as assinaturas do DSPy e quem as usa."""
+
 import logging
-from pathlib import Path
+import re
 from typing import Literal
-from src.signatures import Avaliacao, AvaliacaoModoB
+
+import dspy
+
+from src.config import JUDGE_PATH
+from src.domain.agent_interfaces import IProvaPratica, VereditoComparacao
+from src.signatures import SCORE_WEIGHTS, AvaliacaoModoB
 from src.utils.fresh_answers import wants_fresh_answer
-from src.infrastructure.judge_module import JudgeModule
-from src.domain.agent_interfaces import (
-    DiscoveredStrategy,
-    SelfReflectiveOutput,
-    MutadorCognitivoAgentOutput,
-    IStrategyDiscoverer,
-    ISelfReflectiveAgent,
-    IMutadorCognitivoAgent,
-    IProvaPratica,
-    VereditoComparacao,
-)
+
+DEFAULT_RULES = "Preservar todas as regras comportamentais anteriores."
+
 
 class StrategyDiscovererSignature(dspy.Signature):
     """Analisa o contexto atual (a skill, as falhas passadas, e o que já foi tentado) e INVENTA uma heurística de mutação totalmente nova e criativa para quebrar o platô atual."""
@@ -25,6 +22,7 @@ class StrategyDiscovererSignature(dspy.Signature):
     nome_estrategia: str = dspy.OutputField(desc="Um nome curto e impactante para sua nova estratégia (ex: 'Paradoxo de Exclusão').")
     prompt_estrategia: str = dspy.OutputField(desc="O prompt detalhado descrevendo exatamente COMO aplicar esta estratégia. Deve ser imperativo e focado (ex: 'Reescreva tudo removendo...').")
 
+
 class SelfReflectiveAgentSignature(dspy.Signature):
     """Analisa uma instrução avaliada. OBRIGATÓRIO: Mesmo que a nota seja altíssima, você DEVE propor uma reescrita usando uma abordagem diferente, testando novos formatos ou tons arquiteturais. É PROIBIDO dizer que a instrução atual está perfeita e recusar-se a alterá-la."""
     instrucao_anterior: str = dspy.InputField()
@@ -33,6 +31,7 @@ class SelfReflectiveAgentSignature(dspy.Signature):
     estrategia_mutacao: str = dspy.InputField(desc="Estratégia de mutação a ser aplicada nesta iteração. Siga rigorosamente a diretriz.")
     critica: str = dspy.OutputField(desc="Análise do feedback e proposta de qual nova abordagem testar (proibido dizer que está perfeito).")
     nova_instrucao: str = dspy.OutputField(desc="A nova skill reescrita e otimizada, formatada em Markdown, no mesmo idioma da instrucao_anterior.")
+
 
 class MutadorCognitivoAgentSignature(dspy.Signature):
     """Analisa a instrução com derivação lógica estruturada obrigatória. OBRIGATÓRIO: preencha
@@ -63,24 +62,6 @@ class MutadorCognitivoAgentSignature(dspy.Signature):
         desc="A nova skill reescrita em Markdown. DEVE conter EXATAMENTE as seções: ## Raciocinio, ## Regras, ## Conclusao (use sem acento nos headings), com títulos e texto no mesmo idioma da instrucao_anterior."
     )
 
-class AvaliadorDeSkillSignature(dspy.Signature):
-    """
-    Avalia se uma skill otimizada para agentes de IA é estruturalmente superior à original.
-    Analisa 6 dimensões ortogonais: clareza, formatação, robustez, densidade informacional,
-    acionabilidade e anti-fragilidade. Todas as regras exigidas devem ser cumpridas.
-    """
-    skill_original: str = dspy.InputField()
-    skill_otimizada: str = dspy.InputField()
-    regras_adicionais: str = dspy.InputField(desc="Diretrizes, restrições ou métricas extras especificadas pelo usuário que devem ser estritamente seguidas.")
-
-    manteve_regras_criticas: bool = dspy.OutputField(desc="True se nenhuma regra comportamental vital (inclusive as regras adicionais) foi omitida. False caso contrário.")
-    nota_clareza: float = dspy.OutputField(desc="Nota de 0 a 100 avaliando se a instrução é clara e direta. (use underscore '_' not hyphen '-' in field names)")
-    nota_formatacao: float = dspy.OutputField(desc="Nota de 0 a 100 avaliando o uso de markdown, listas e negritos. (use underscore '_' not hyphen '-' in field names)")
-    nota_robustez: float = dspy.OutputField(desc="Nota de 0 a 100 avaliando a imunidade a 'lost in the middle' e ambiguidades. (use underscore '_' not hyphen '-' in field names)")
-    nota_densidade_informacional: float = dspy.OutputField(desc="Nota de 0 a 100 avaliando a razão sinal/ruído - penaliza verbosidade vazia e repetição sem valor. (use underscore '_' not hyphen '-' in field names)")
-    nota_acionabilidade: float = dspy.OutputField(desc="Nota de 0 a 100 avaliando se as instruções são claras o suficiente para um agente de IA executar sem ambiguidade. (use underscore '_' not hyphen '-' in field names)")
-    nota_anti_fragilidade: float = dspy.OutputField(desc="Nota de 0 a 100 avaliando se a skill resiste a edge cases, inputs adversariais e contextos ambíguos. (use underscore '_' not hyphen '-' in field names)")
-    feedback_detalhado: str = dspy.OutputField(desc="Explicação detalhada dos pontos fortes e fracos, justificando as notas.")
 
 class AvaliadorModoBSignature(dspy.Signature):
     """
@@ -129,6 +110,7 @@ class GeradorPedidosSignature(dspy.Signature):
     quantidade: int = dspy.InputField()
     pedidos: list[str] = dspy.OutputField(desc="Exatamente a quantidade pedida, cada item com a mensagem completa do usuário.")
 
+
 class ComparadorRespostasSignature(dspy.Signature):
     """Compara às cegas duas respostas ao mesmo pedido e diz qual atende melhor ao objetivo.
 
@@ -143,124 +125,133 @@ class ComparadorRespostasSignature(dspy.Signature):
     vencedora: Literal["A", "B", "empate"] = dspy.OutputField()
 
 
-# Adapters
+class RewriteAgent:
+    """Pede uma nova versão da skill. Se ela voltar vazia ou igual à original, insiste uma vez.
 
-class DSPyStrategyDiscoverer(IStrategyDiscoverer):
-    def __init__(self):
-        self._predictor = dspy.ChainOfThought(StrategyDiscovererSignature)
+    Estratégias que citam uma das ``direct_words`` dispensam o raciocínio que o ChainOfThought pede antes da resposta.
+    ``format_reminder`` acompanha o segundo pedido."""
 
-    def __call__(self, skill_atual: str, feedbacks_recentes: str, estrategias_conhecidas: str) -> DiscoveredStrategy:
-        res = self._predictor(
-            skill_atual=skill_atual,
-            feedbacks_recentes=feedbacks_recentes,
-            estrategias_conhecidas=estrategias_conhecidas
-        )
-        return DiscoveredStrategy(
-            nome_estrategia=res.nome_estrategia,
-            prompt_estrategia=res.prompt_estrategia
+    def __init__(self, signature: type[dspy.Signature], direct_words: tuple[str, ...], format_reminder: str = "") -> None:
+        self._predictor = dspy.ChainOfThought(signature)
+        self._direct_predictor = dspy.Predict(signature)
+        self._direct_words = direct_words
+        self._reminder = (
+            f"{format_reminder}\n[CRÍTICO] A ÚLTIMA RESPOSTA GERADA FOI IDÊNTICA À ORIGINAL. "
+            "ISSO É INACEITÁVEL. VOCÊ DEVE REESCREVER O TEXTO APLICANDO A MUTAÇÃO!"
         )
 
-class DSPySelfReflectiveAgent(ISelfReflectiveAgent):
-    def __init__(self):
-        self._predictor = dspy.ChainOfThought(SelfReflectiveAgentSignature)
-        self._fast_predictor = dspy.Predict(SelfReflectiveAgentSignature)
-
-    def __call__(self, instrucao_anterior: str, nota_anterior: str, feedback_juiz: str, estrategia_mutacao: str) -> SelfReflectiveOutput:
-        # Uso avançado de módulos: selecionar arquitetura baseada na heurística
-        if "direto" in estrategia_mutacao.lower() or "simples" in estrategia_mutacao.lower():
-            predictor = self._fast_predictor
-        else:
-            predictor = self._predictor
-
-        max_retries = 2
-        res = None
-        current_strategy = estrategia_mutacao
-        for attempt in range(max_retries):
-            res = predictor(
+    def __call__(
+        self, instrucao_anterior: str, nota_anterior: str, feedback_juiz: str, estrategia_mutacao: str
+    ) -> dspy.Prediction:
+        strategy = estrategia_mutacao.lower()
+        direct = any(word in strategy for word in self._direct_words)
+        predictor = self._direct_predictor if direct else self._predictor
+        for reminder in ("", self._reminder):
+            answer = predictor(
                 instrucao_anterior=instrucao_anterior,
                 nota_anterior=nota_anterior,
                 feedback_juiz=feedback_juiz,
-                estrategia_mutacao=current_strategy
+                estrategia_mutacao=estrategia_mutacao + reminder,
             )
-            
-            if res.nova_instrucao and res.nova_instrucao.strip() and res.nova_instrucao.strip() != instrucao_anterior.strip():
+            if (answer.nova_instrucao or "").strip() not in ("", instrucao_anterior.strip()):
                 break
-                
-            # Internal Refine: hint aggressively if LLM generated identical output
-            current_strategy += "\n[CRÍTICO] A ÚLTIMA RESPOSTA GERADA FOI IDÊNTICA À ORIGINAL. ISSO É INACEITÁVEL. VOCÊ DEVE REESCREVER O TEXTO APLICANDO A MUTAÇÃO!"
+        return answer
 
-        return SelfReflectiveOutput(
-            critica=res.critica,
-            nova_instrucao=res.nova_instrucao
-        )
 
-class DSPyMutadorCognitivoAgent(IMutadorCognitivoAgent):
-    def __init__(self):
-        self._predictor = dspy.ChainOfThought(MutadorCognitivoAgentSignature)
-        self._predict_predictor = dspy.Predict(MutadorCognitivoAgentSignature)
+def strategy_discoverer() -> dspy.Module:
+    return dspy.ChainOfThought(StrategyDiscovererSignature)
 
-    def __call__(self, instrucao_anterior: str, nota_anterior: str, feedback_juiz: str, estrategia_mutacao: str) -> MutadorCognitivoAgentOutput:
-        # Se a estratégia já exige raciocínio explícito estruturado, 
-        # ChainOfThought pode causar redundância dupla. Podemos usar Predict em heurísticas lógicas.
-        if "premissas" in estrategia_mutacao.lower() or "dedução" in estrategia_mutacao.lower():
-            predictor = self._predict_predictor
-        else:
-            predictor = self._predictor
 
-        _FORMAT_TEMPLATE = (
+def reflective_agent() -> RewriteAgent:
+    return RewriteAgent(SelfReflectiveAgentSignature, direct_words=("direto", "simples"))
+
+
+def cognitive_agent() -> RewriteAgent:
+    return RewriteAgent(
+        MutadorCognitivoAgentSignature,
+        direct_words=("premissas", "dedução"),
+        format_reminder=(
             "\n\n[FORMATO OBRIGATÓRIO DA RESPOSTA]\n"
             "O campo nova_instrucao DEVE seguir este template exato:\n"
             "## Raciocinio\n[analise logica]\n\n"
             "## Regras\n[regras derivadas]\n\n"
             "## Conclusao\n[conclusao final]\n"
             "Títulos e texto ficam no idioma da instrucao_anterior.\n"
+        ),
+    )
+
+
+class DSPyProvaPratica(IProvaPratica):
+    def __init__(self) -> None:
+        self._gerador = dspy.Predict(GeradorPedidosSignature)
+        self._comparador = dspy.Predict(ComparadorRespostasSignature)
+
+    def gerar_pedidos(self, skill: str, quantidade: int) -> list[str]:
+        return list(self._gerador(skill=skill, quantidade=quantidade).pedidos or [])
+
+    def executar(self, skill: str, pedido: str) -> str:
+        """Usa a skill como o agente a usaria: instrução do sistema, com o pedido do usuário logo depois."""
+        resposta = dspy.settings.lm(messages=[
+            {"role": "system", "content": skill},
+            {"role": "user", "content": pedido},
+        ])[0]
+        # Modelos que mostram o raciocínio devolvem um dicionário, com a resposta em "text".
+        return (resposta.get("text") if isinstance(resposta, dict) else resposta) or ""
+
+    def comparar(self, objetivo: str, pedido: str, resposta_a: str, resposta_b: str) -> VereditoComparacao:
+        res = self._comparador(objetivo=objetivo, pedido=pedido, resposta_a=resposta_a, resposta_b=resposta_b)
+        return VereditoComparacao(vencedora=res.vencedora, motivo=res.motivo or "")
+
+
+class JudgeModule(dspy.Module):
+    """O juiz que dá as 6 notas, no formato que os otimizadores do DSPy compilam e salvam."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.judge = dspy.ChainOfThought(AvaliadorModoBSignature)
+
+    def forward(self, skill_original: str, skill_otimizada: str, regras_adicionais: str) -> dspy.Prediction:
+        return self.judge(
+            skill_original=skill_original,
+            skill_otimizada=skill_otimizada,
+            regras_adicionais=regras_adicionais or DEFAULT_RULES,
         )
 
-        max_retries = 2
-        res = None
-        current_strategy = estrategia_mutacao
-        for attempt in range(max_retries):
-            res = predictor(
-                instrucao_anterior=instrucao_anterior,
-                nota_anterior=nota_anterior,
-                feedback_juiz=feedback_juiz,
-                estrategia_mutacao=current_strategy
-            )
 
-            if res.nova_instrucao and res.nova_instrucao.strip() and res.nova_instrucao.strip() != instrucao_anterior.strip():
-                break
+def ask_judge(
+    judge: JudgeModule, skill_original: str, skill_otimizada: str, regras_adicionais: str
+) -> AvaliacaoModoB:
+    """A avaliação do juiz com as notas conferidas. Nota que não é um número de 0 a 100 vira ``ValueError``."""
+    res = judge(skill_original=skill_original, skill_otimizada=skill_otimizada, regras_adicionais=regras_adicionais)
+    return AvaliacaoModoB(
+        manteve_regras_criticas=bool(res.manteve_regras_criticas),
+        defeitos_encontrados=list(res.defeitos_encontrados),
+        feedback_detalhado=res.feedback_detalhado,
+        **{name: getattr(res, name) for name, _ in SCORE_WEIGHTS},
+    )
 
-            # Reforça o formato obrigatório no retry
-            current_strategy = estrategia_mutacao + _FORMAT_TEMPLATE + (
-                "\n[CRÍTICO] A ÚLTIMA RESPOSTA GERADA FOI IDÊNTICA À ORIGINAL. "
-                "ISSO É INACEITÁVEL. VOCÊ DEVE REESCREVER O TEXTO APLICANDO A MUTAÇÃO!"
-            )
 
-        return MutadorCognitivoAgentOutput(
-            critica=res.critica,
-            raciocinio_estruturado=res.raciocinio_estruturado,
-            nova_instrucao=res.nova_instrucao
-        )
+def check_compiled_judge() -> None:
+    """Avisa no terminal se o juiz compilado abre. A otimização não usa esse juiz."""
+    judge = JudgeModule()
+    if not JUDGE_PATH.exists():
+        return
+    try:
+        judge.load(str(JUDGE_PATH))
+        print(f"[*] Avaliador otimizado Modo B carregado de {JUDGE_PATH}.")
+    except Exception as e:
+        print(f"[!] Erro ao carregar avaliador Modo B: {e}")
 
 
 def _normalize_json_keys(text: str) -> str:
-    """Converte hífens em underscores nos nomes de chaves JSON."""
-    # Pattern: match quoted JSON keys containing hyphens
-    # Looks for "key-with-hyphens": pattern
-    pattern = re.compile(r'"([^"]*-[^"]*)"\s*:')
-
-    def replace_hyphens(match):
-        key = match.group(1)
-        normalized = key.replace('-', '_')
-        return f'"{normalized}":'
-
-    return pattern.sub(replace_hyphens, text)
+    """Troca hífens por "_" nos nomes das chaves JSON."""
+    return re.sub(r'"([^"]*-[^"]*)"\s*:', lambda match: f'"{match.group(1).replace("-", "_")}":', text)
 
 
 class NormalizingLM(dspy.LM):
-    """Wrapper de LM que normaliza chaves JSON com hífen para underscore.
-    Herda de dspy.LM para satisfazer o contrato dspy.BaseLM exigido pelo DSPy
-    (isinstance check em predict.py)."""
+    """Usa outro LM e corrige as chaves JSON com hífen que ele devolve, antes de o DSPy ler a resposta.
+
+    Herda de ``dspy.LM`` porque o DSPy só aceita um ``BaseLM``."""
 
     def __init__(self, lm: dspy.LM):
         super().__init__(
@@ -288,138 +279,15 @@ class NormalizingLM(dspy.LM):
         if messages is not None:  # o DSPy 3.5 recusa o parâmetro, mesmo vazio
             kwargs["messages"] = messages
         result = super().__call__(prompt, **kwargs)
-        if isinstance(result, list):
-            normalized = []
-            for r in result:
-                if isinstance(r, str):
-                    nr = _normalize_json_keys(r)
-                    if nr != r:
-                        logging.info(
-                            "[NormalizingLM] Chaves JSON com hífen foram normalizadas "
-                            "para underscore na resposta do LM."
-                        )
-                    normalized.append(nr)
-                else:
-                    normalized.append(r)
-            return normalized
-        return result
+        if not isinstance(result, list):
+            return result
+        normalized = [_normalize_json_keys(answer) if isinstance(answer, str) else answer for answer in result]
+        if normalized != result:
+            logging.info("[NormalizingLM] Chaves JSON com hífen foram normalizadas para underscore na resposta do LM.")
+        return normalized
 
     def __getattr__(self, name):
-        # Fallback para atributos não copiados explicitamente
+        """Atributos que não foram copiados vêm do LM original."""
         if name.startswith("_"):
             raise AttributeError(name)
         return getattr(self._wrapped_lm, name)
-
-
-class DSPyAvaliadorModoB:
-    def __init__(self, predictor=None):
-        self._predictor = predictor or dspy.ChainOfThought(AvaliadorModoBSignature)
-        # Normalização de schema (hyphen→underscore) é injetada globalmente
-        # via NormalizingLM em config.py (dspy.configure), não via monkey-patch aqui.
-        # Isso evita conflitos com Predict que usa settings.lm (None em __init__).
-
-    def __call__(self, skill_original: str, skill_otimizada: str, regras_adicionais: str) -> AvaliacaoModoB:
-        if not regras_adicionais:
-            regras_adicionais = 'Preservar todas as regras comportamentais anteriores.'
-
-        res = self._predictor(
-            skill_original=skill_original,
-            skill_otimizada=skill_otimizada,
-            regras_adicionais=regras_adicionais
-        )
-
-        return AvaliacaoModoB(
-            manteve_regras_criticas=bool(res.manteve_regras_criticas),
-            defeitos_encontrados=list(getattr(res, 'defeitos_encontrados', [])),
-            nota_clareza=float(res.nota_clareza),
-            nota_formatacao=float(res.nota_formatacao),
-            nota_robustez=float(res.nota_robustez),
-            nota_densidade_informacional=float(res.nota_densidade_informacional),
-            nota_acionabilidade=float(res.nota_acionabilidade),
-            nota_anti_fragilidade=float(res.nota_anti_fragilidade),
-            feedback_detalhado=res.feedback_detalhado
-        )
-
-class DSPyProvaPratica(IProvaPratica):
-    def __init__(self):
-        self._gerador = dspy.Predict(GeradorPedidosSignature)
-        self._comparador = dspy.Predict(ComparadorRespostasSignature)
-
-    def gerar_pedidos(self, skill: str, quantidade: int) -> list[str]:
-        return list(self._gerador(skill=skill, quantidade=quantidade).pedidos or [])
-
-    def executar(self, skill: str, pedido: str) -> str:
-        """Usa a skill como o agente a usaria: instrução do sistema, com o pedido do usuário logo depois."""
-        resposta = dspy.settings.lm(messages=[
-            {"role": "system", "content": skill},
-            {"role": "user", "content": pedido},
-        ])[0]
-        # Modelos que mostram o raciocínio devolvem um dicionário, com a resposta em "text".
-        return (resposta.get("text") if isinstance(resposta, dict) else resposta) or ""
-
-    def comparar(self, objetivo: str, pedido: str, resposta_a: str, resposta_b: str) -> VereditoComparacao:
-        res = self._comparador(
-            objetivo=objetivo,
-            pedido=pedido,
-            resposta_a=resposta_a,
-            resposta_b=resposta_b,
-        )
-        return VereditoComparacao(vencedora=res.vencedora, motivo=res.motivo or "")
-
-
-avaliador_modo_b_module = JudgeModule()
-
-def load_avaliador():
-    model_path_b = Path('src/outputs/models/avaliador_modo_b_otimizado.json')
-    if model_path_b.exists():
-        try:
-            avaliador_modo_b_module.load(str(model_path_b))
-            print(f"[*] Avaliador otimizado Modo B carregado de {model_path_b}.")
-        except Exception as e:
-            print(f"[!] Erro ao carregar avaliador Modo B: {e}")
-
-# Helpers for drift runner that needs to inject its own predictor
-def _invoke_judge_with(module, exemplo, predicao) -> Avaliacao:
-    regras = getattr(exemplo, 'regras_adicionais', '')
-    if not regras:
-        regras = 'Preservar todas as regras comportamentais anteriores.'
-
-    res = module(
-        skill_original=exemplo.skill_original,
-        skill_otimizada=predicao.skill_otimizada,
-        regras_adicionais=regras
-    )
-
-    return Avaliacao(
-        manteve_regras_criticas=bool(res.manteve_regras_criticas),
-        nota_clareza=float(res.nota_clareza),
-        nota_formatacao=float(res.nota_formatacao),
-        nota_robustez=float(res.nota_robustez),
-        nota_densidade_informacional=float(res.nota_densidade_informacional),
-        nota_acionabilidade=float(res.nota_acionabilidade),
-        nota_anti_fragilidade=float(res.nota_anti_fragilidade),
-        feedback_detalhado=res.feedback_detalhado
-    )
-
-def _invoke_judge_modo_b_with(module, exemplo, predicao) -> AvaliacaoModoB:
-    regras = getattr(exemplo, 'regras_adicionais', '')
-    if not regras:
-        regras = 'Preservar todas as regras comportamentais anteriores.'
-
-    res = module(
-        skill_original=exemplo.skill_original,
-        skill_otimizada=predicao.skill_otimizada,
-        regras_adicionais=regras
-    )
-
-    return AvaliacaoModoB(
-        manteve_regras_criticas=bool(res.manteve_regras_criticas),
-        defeitos_encontrados=list(getattr(res, 'defeitos_encontrados', [])),
-        nota_clareza=float(res.nota_clareza),
-        nota_formatacao=float(res.nota_formatacao),
-        nota_robustez=float(res.nota_robustez),
-        nota_densidade_informacional=float(res.nota_densidade_informacional),
-        nota_acionabilidade=float(res.nota_acionabilidade),
-        nota_anti_fragilidade=float(res.nota_anti_fragilidade),
-        feedback_detalhado=res.feedback_detalhado
-    )

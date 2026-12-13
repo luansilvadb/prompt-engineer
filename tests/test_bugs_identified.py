@@ -61,13 +61,13 @@ def test_bug2_llm_call_count_cumulative_across_iterations(mock_optimizer_factory
 # BUG-5: Safety-net SD-2 ? diagnostico de dados
 # =============================================================
 def test_bug5_safety_net_silent_when_hints_empty():
-    """CONTRACT: hints vazio -> None. Documenta por que SD-2 nao dispara."""
+    """CONTRACT: hints vazio -> False. Documenta por que SD-2 nao dispara."""
     result = _apply_verification_hints(
         skill_otimizada="Esta skill viola a regra proibida.",
         regras_adicionais="NAO use a palavra proibida.",
         hints=[],
     )
-    assert result is None
+    assert result is False
 
 
 def test_bug5_safety_net_fires_when_hint_matches():
@@ -80,14 +80,14 @@ def test_bug5_safety_net_fires_when_hint_matches():
     assert result is True
 
 
-def test_bug5_safety_net_returns_none_when_no_match():
-    """CONTRACT: hint nao bate -> None."""
+def test_bug5_safety_net_silent_when_no_match():
+    """CONTRACT: hint nao bate -> False."""
     result = _apply_verification_hints(
         skill_otimizada="Esta skill esta limpa e bem escrita.",
         regras_adicionais="Regra: nao use palavras proibidas.",
         hints=["palavra proibida"],
     )
-    assert result is None
+    assert result is False
 
 
 # =============================================================
@@ -119,7 +119,6 @@ def test_bug6_golden_contamination_uses_logger_not_print():
     gs = GoldenSet.__new__(GoldenSet)
     gs.probes = [probe]
     gs.version = "test"
-    gs.curated_at = "2026-01-01"
 
     with patch("builtins.print") as mock_print, \
          patch.dict("os.environ", {"MODEL_NAME": "gpt-4o"}):

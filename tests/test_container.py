@@ -3,13 +3,12 @@ from unittest.mock import patch
 from src.infrastructure.container import Container
 
 
-@patch('src.infrastructure.container.load_avaliador')
-def test_container_initialization(mock_load_avaliador):
+@patch('src.infrastructure.container.check_compiled_judge')
+def test_container_initialization(mock_check_compiled_judge):
     container = Container()
 
-    mock_load_avaliador.assert_called_once()
+    mock_check_compiled_judge.assert_called_once()
 
-    assert container.get_avaliador_modo_b() is not None
     assert container.get_experience_store() is container.get_experience_store()
     parts = container.optimizer_parts()
     assert set(parts) == {

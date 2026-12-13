@@ -15,7 +15,7 @@ from src.config import (
     setup,
 )
 from src.domain.config import load_mcts_config
-from src.infrastructure.dspy_impl import DSPyAvaliadorModoB
+from src.infrastructure.dspy_impl import JudgeModule, ask_judge
 from src.utils.fresh_answers import fresh_answers
 
 
@@ -188,8 +188,8 @@ def test_setup_real_mantem_acentos_no_pedido_e_troca_hifen_na_resposta(monkeypat
     lm = setup(model_name='juiz-simulado', model_prefix=prefixo, api_base=endereco, api_key='x')
 
     with dspy.context(lm=lm, adapter=adapter), fresh_answers():
-        resultado = DSPyAvaliadorModoB()(
-            skill_original=TEXTO_COM_ACENTOS, skill_otimizada='Olá', regras_adicionais='Só isso.'
+        resultado = ask_judge(
+            JudgeModule(), skill_original=TEXTO_COM_ACENTOS, skill_otimizada='Olá', regras_adicionais='Só isso.'
         )
 
     assert resultado.nota_anti_fragilidade == 80.0

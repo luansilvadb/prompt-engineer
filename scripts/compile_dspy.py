@@ -2,14 +2,14 @@ from pathlib import Path
 import dspy
 from src.config import setup
 from src.infrastructure.container import Container
-from src.infrastructure.dspy_impl import DSPyMutadorCognitivoAgent
+from src.infrastructure.dspy_impl import JudgeModule, MutadorCognitivoAgentSignature, ask_judge
 
-def create_real_metric(container: Container):
+def create_real_metric():
     """
     Cria uma métrica real baseada no AvaliadorModoB (LLM as a Judge).
     Esta métrica avalia o output do mutador contra a instrução original.
     """
-    judge = container.get_avaliador_modo_b()
+    judge = JudgeModule()
     
     def metric(example, pred, trace=None):
         # Penaliza severamente instruções idênticas
@@ -18,7 +18,8 @@ def create_real_metric(container: Container):
             
         try:
             # Chama o juiz Modo B para avaliar a nova_instrucao gerada
-            res = judge(
+            res = ask_judge(
+                judge,
                 skill_original=example.instrucao_anterior,
                 skill_otimizada=pred.nova_instrucao,
                 regras_adicionais="Avaliação rigorosa durante compilação DSPy."
@@ -80,13 +81,11 @@ def compile_agents():
         
     print("[*] Compilando DSPyMutadorCognitivoAgent com BootstrapFewShotWithRandomSearch...")
     
-    agent = DSPyMutadorCognitivoAgent()
-    
     # Substituindo BootstrapFewShot (que usava dummy_metric) por BootstrapFewShotWithRandomSearch com métrica real
     from dspy.teleprompt import BootstrapFewShotWithRandomSearch
     
     teleprompter = BootstrapFewShotWithRandomSearch(
-        metric=create_real_metric(container),
+        metric=create_real_metric(),
         max_bootstrapped_demos=2,
         max_labeled_demos=3,
         num_candidate_programs=3,
@@ -94,7 +93,7 @@ def compile_agents():
     )
     
     try:
-        compiled_predictor = teleprompter.compile(agent._predictor, trainset=trainset)
+        compiled_predictor = teleprompter.compile(dspy.ChainOfThought(MutadorCognitivoAgentSignature), trainset=trainset)
         
         output_dir = Path('src/outputs/models')
         output_dir.mkdir(parents=True, exist_ok=True)

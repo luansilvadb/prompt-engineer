@@ -21,11 +21,11 @@ from src.domain.config import load_mcts_config
 from src.domain.mcts import MCTSNode
 from src.experience_store import Experience, SqliteExperienceStore, hash_instruction
 from src.infrastructure.dspy_impl import (
-    DSPyMutadorCognitivoAgent,
     DSPyProvaPratica,
-    DSPySelfReflectiveAgent,
-    DSPyStrategyDiscoverer,
     NormalizingLM,
+    cognitive_agent,
+    reflective_agent,
+    strategy_discoverer,
 )
 from src.mutation_strategies.bandit import MutationBandit
 from src.mutation_strategies.registry import StrategyRegistry
@@ -145,8 +145,8 @@ def optimize(mock_heavy_evaluators, monkeypatch, tmp_path):
             instruction="versão recusada em outra otimização", parent_instruction=skill,
         ))
         service = OptimizationService({
-            "strategy_discoverer": DSPyStrategyDiscoverer(), "agent": DSPySelfReflectiveAgent(),
-            "agent_cognitivo": DSPyMutadorCognitivoAgent(), "prova_pratica": DSPyProvaPratica(),
+            "strategy_discoverer": strategy_discoverer(), "agent": reflective_agent(),
+            "agent_cognitivo": cognitive_agent(), "prova_pratica": DSPyProvaPratica(),
             "experience_store": store, "config": replace(load_mcts_config(), **config), "bandit": MutationBandit(),
             "strategy_registry": StrategyRegistry(),
         })

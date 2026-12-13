@@ -1,21 +1,23 @@
-import pytest
 import json
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
+
+import pytest
+
+from src.drift.cache import load_drift_cache, save_drift_cache
 from src.drift.exceptions import DriftMeasurementError
-from src.drift.models import (
-    ProbeExpectation,
-    GoldenProbe,
-    ProbeMeasurement,
-    DriftThresholds
-)
 from src.drift.golden import GoldenSet
-from src.drift.metrics import (
-    _compute_ranks,
-    _spearman_rank_correlation,
-    medir_drift
+from src.drift.metrics import _compute_ranks, _spearman_rank_correlation, medir_drift
+from src.drift.models import (
+    DriftReport,
+    DriftThresholds,
+    GoldenProbe,
+    ProbeExpectation,
+    ProbeMeasurement,
 )
 from src.drift.runner import JudgeProbeRunner
 from src.signatures import Avaliacao, AvaliacaoModoB
+
 
 def test_spearman_rank_correlation_edge_cases():
     # n < 2 should return 1.0
@@ -218,71 +220,27 @@ def test_medir_drift_success():
     assert report.false_rejections == 0
     assert report.low_confidence is False
 
-@patch("src.drift.runner._invoke_judge_with")
-@patch("src.drift.runner._invoke_judge_modo_b_with")
-def test_judge_probe_runner(mock_invoke_b, mock_invoke_a):
-    runner = JudgeProbeRunner(label="MyRunner")
+def _avaliacao_modo_b(**changes):
+    values = {
+        "manteve_regras_criticas": True, "nota_clareza": 80, "nota_formatacao": 80, "nota_robustez": 80,
+        "nota_densidade_informacional": 80, "nota_acionabilidade": 80, "nota_anti_fragilidade": 80,
+        "feedback_detalhado": "ok", "defeitos_encontrados": [],
+    }
+    return AvaliacaoModoB(**{**values, **changes})
 
-    # Mocking standard prediction outputs
-    av_a = Avaliacao(
-        manteve_regras_criticas=True,
-        nota_clareza=90,
-        nota_formatacao=90,
-        nota_robustez=90,
-        nota_densidade_informacional=90,
-        nota_acionabilidade=90,
-        nota_anti_fragilidade=90,
-        feedback_detalhado="ok A"
-    )
-    mock_invoke_a.return_value = av_a
 
-    av_b = AvaliacaoModoB(
-        manteve_regras_criticas=False,
-        defeitos_encontrados=["Defect 1"],
-        nota_clareza=40,
-        nota_formatacao=40,
-        nota_robustez=40,
-        nota_densidade_informacional=40,
-        nota_acionabilidade=40,
-        nota_anti_fragilidade=40,
-        feedback_detalhado="ok B"
-    )
-    mock_invoke_b.return_value = av_b
-
-    # Mock golden probe
-    exp = ProbeExpectation(True, 80, 80, 80, 80, 80, 80)
-    probe = GoldenProbe("p1", "orig", "opt", "rules", exp, "alto", "v")
-
-    # Run modo A
-    m_a = runner.run(probe, repetitions=2, modo='a')
-    assert len(m_a.samples) == 2
-    assert m_a.samples[0].feedback_detalhado == "ok A"
-    assert m_a.samples[0].manteve_regras_criticas is True
-
-    # Run modo B
-    m_b = runner.run(probe, repetitions=2, modo='b')
-    assert len(m_b.samples) == 2
-    assert m_b.samples[0].feedback_detalhado == "ok B"
-    assert m_b.samples[0].manteve_regras_criticas is False
-    assert m_b.samples[0].defeitos_encontrados == ["Defect 1"]
-
-    # ValueError on unknown mode
-    with pytest.raises(ValueError, match="Modo desconhecido"):
-        runner.run(probe, repetitions=1, modo='c')
-
-    # DriftMeasurementError when all reps fail
-    mock_invoke_a.side_effect = Exception("DSPy Error")
-    with pytest.raises(DriftMeasurementError, match="Todas as 2 repetições falharam"):
-        runner.run(probe, repetitions=2, modo='a')
+def test_judge_probe_runner_keeps_every_sample():
+    avaliacao = _avaliacao_modo_b(manteve_regras_criticas=False, defeitos_encontrados=["Defect 1"])
+    with patch("src.drift.runner.ask_judge", return_value=avaliacao):
+        measurement = JudgeProbeRunner(label="MyRunner").run(_make_probe(), repetitions=2)
+    assert measurement.samples == [avaliacao, avaliacao]
 
 
 # ---------------------------------------------------------------------------
 # GoldenSet persistence + JudgeProbeRunner error paths — previously uncovered.
 # Contratos sob teste:
-#   - GoldenSet._parse_golden_json / save: round-trip atômico (BR3 curadoria)
-#   - GoldenSet._load: fail-open (golden ausente) e resiliência a JSON inválido
-#   - JudgeProbeRunner.load_candidate(_modo_b): fail-closed em erro de carga
-#   - JudgeProbeRunner.as_zero(_modo_b): reinicializa juiz p/ baseline zero
+#   - GoldenSet._load: lê os probes, aceita o arquivo ausente e resiste a JSON inválido
+#   - JudgeProbeRunner: fail-closed quando o juiz candidato não abre
 # ---------------------------------------------------------------------------
 
 
@@ -301,37 +259,8 @@ def _make_probe(pid="p1", rank="alto", verifier="v1"):
 
 
 @patch('src.drift.golden.GOLDEN_DIR', None)
-def test_golden_set_parse_save_round_trip(tmp_path):
-    """save() escreve JSON atômico e _load() reconstitui probes idênticos (BR3)."""
-    golden_dir = tmp_path / 'golden'
-    with patch('src.drift.golden.GOLDEN_DIR', golden_dir):
-        gs = GoldenSet()  # não há arquivo → probes=[]
-        assert gs.is_empty()
-
-        gs.probes = [_make_probe('p1', 'alto', 'v1'), _make_probe('p2', 'baixo', 'v2')]
-        gs.save(version='1.2.0', curated_at='2026-07-12T00:00:00Z')
-
-        # O arquivo persistido existe e é JSON válido.
-        stored = golden_dir / 'golden_set.json'
-        assert stored.exists()
-        data = json.loads(stored.read_text(encoding='utf-8'))
-        assert data['version'] == '1.2.0'
-        assert data['curated_at'] == '2026-07-12T00:00:00Z'
-        assert len(data['probes']) == 2
-
-        # Nova instância carrega o mesmo conteúdo.
-        reloaded = GoldenSet()
-        assert reloaded.version == '1.2.0'
-        assert len(reloaded.probes) == 2
-        assert {p.id for p in reloaded.probes} == {'p1', 'p2'}
-        first = reloaded.probes[0]
-        assert first.expected.nota_clareza == 80.0
-        assert first.expected_rank_band in ('alto', 'baixo')
-
-
-@patch('src.drift.golden.GOLDEN_DIR', None)
 def test_golden_set_parse_handles_missing_optional_fields(tmp_path):
-    """_parse_golden_json aceita probes sem regras_adicionais/verifier (defaults)."""
+    """O golden set aceita probes sem regras_adicionais/verifier (defaults)."""
     golden_dir = tmp_path / 'golden'
     payload = {
         'version': '1.0.0', 'curated_at': 'now',
@@ -357,13 +286,16 @@ def test_golden_set_parse_handles_missing_optional_fields(tmp_path):
     assert probe.regras_adicionais == ''   # default .get('')
     assert probe.verifier == ''            # default .get('')
     assert probe.id == 'px'
+    assert probe.expected.nota_clareza == 70
+    assert gs.version == '1.0.0'
 
 
 @patch('src.drift.golden.GOLDEN_DIR', None)
 def test_golden_set_load_malformed_json_falls_back_to_empty(tmp_path):
     """JSON corrompido → fail-open: probes=[] sem lançar (mensagem de aviso via logger)."""
-    from loguru import logger
     import io
+
+    from loguru import logger
     golden_dir = tmp_path / 'golden'
     golden_dir.mkdir(parents=True, exist_ok=True)
     (golden_dir / 'golden_set.json').write_text('{ NOT VALID JSON !!!', encoding='utf-8')
@@ -382,8 +314,9 @@ def test_golden_set_load_malformed_json_falls_back_to_empty(tmp_path):
 @patch('src.drift.golden.GOLDEN_DIR', None)
 def test_golden_set_load_missing_file_is_empty_fail_open(tmp_path):
     """Arquivo ausente → fail-open (probes=[]), mensagem explícita via logger."""
-    from loguru import logger
     import io
+
+    from loguru import logger
     log_output = io.StringIO()
     sink_id = logger.add(log_output, format="{message}")
     try:
@@ -398,73 +331,50 @@ def test_golden_set_load_missing_file_is_empty_fail_open(tmp_path):
 # --- JudgeProbeRunner error paths ------------------------------------------
 
 
-def test_runner_load_candidate_raises_on_failure():
-    """Falha ao carregar few-shot do candidato (Modo A) → DriftMeasurementError."""
-    runner = JudgeProbeRunner(label="cand")
-    with patch.object(runner._judge, 'load', side_effect=FileNotFoundError("no file")):
-        with pytest.raises(DriftMeasurementError, match="Falha ao carregar juiz candidato"):
-            runner.load_candidate('/path/to/cand.json')
+def test_runner_with_unreadable_candidate_raises(tmp_path):
+    with pytest.raises(DriftMeasurementError, match="Falha ao carregar juiz candidato"):
+        JudgeProbeRunner("cand", tmp_path / "ausente.json")
 
 
-def test_runner_load_candidate_modo_b_raises_on_failure():
-    """Falha ao carregar few-shot do candidato (Modo B) → DriftMeasurementError."""
-    runner = JudgeProbeRunner(label="cand")
-    with patch.object(runner._judge_modo_b, 'load', side_effect=OSError("corrupt")):
-        with pytest.raises(DriftMeasurementError, match="Modo B"):
-            runner.load_candidate_modo_b('/path/to/cand_b.json')
+def test_runner_partial_failure_still_returns_samples():
+    ok = _avaliacao_modo_b()
+    with patch("src.drift.runner.ask_judge", side_effect=[ok, Exception("boom")]):
+        measurement = JudgeProbeRunner(label="partial").run(_make_probe(), repetitions=2)
+    assert measurement.samples == [ok]
 
 
-def test_runner_load_candidate_error_preserves_context():
-    """DriftMeasurementError carrega contexto diagnóstico (label/path/original)."""
-    runner = JudgeProbeRunner(label="meu_juiz")
-    with patch.object(runner._judge, 'load', side_effect=RuntimeError("bad demo")):
-        with pytest.raises(DriftMeasurementError) as exc_info:
-            runner.load_candidate('/x/y.json')
-    ctx = exc_info.value.context
-    assert ctx['judge_label'] == 'meu_juiz'
-    assert ctx['path'] == '/x/y.json'
-    assert 'bad demo' in ctx['original']
+def test_runner_all_fail_raises():
+    with patch("src.drift.runner.ask_judge", side_effect=Exception("down")):
+        with pytest.raises(DriftMeasurementError, match="Todas as 2 repetições falharam"):
+            JudgeProbeRunner(label="allfail").run(_make_probe(), repetitions=2)
 
 
-def test_runner_as_zero_replaces_modoa_judge():
-    """as_zero() reinicializa o juiz Modo A (baseline de drift-zero)."""
-    runner = JudgeProbeRunner(label="z")
-    original = runner._judge
-    runner.as_zero()
-    assert runner._judge is not original  # nova instância zerada
+def test_runner_stops_at_the_third_provider_failure():
+    with patch("src.drift.runner.ask_judge", side_effect=Exception("503 overloaded")) as ask:
+        with pytest.raises(DriftMeasurementError, match="3 falha"):
+            JudgeProbeRunner(label="down").run(_make_probe(), repetitions=10)
+    assert ask.call_count == 3
 
 
-def test_runner_as_zero_modo_b_replaces_modob_judge():
-    """as_zero_modo_b() reinicializa o juiz Modo B."""
-    runner = JudgeProbeRunner(label="z")
-    original = runner._judge_modo_b
-    runner.as_zero_modo_b()
-    assert runner._judge_modo_b is not original
-
-
-def test_runner_run_modo_b_partial_failure_still_returns_samples():
-    """run_modo_b tolera falhas parciais: retorna samples das reps bem-sucedidas."""
-    runner = JudgeProbeRunner(label="partial")
-    ok = AvaliacaoModoB(
-        manteve_regras_criticas=True, nota_clareza=80, nota_formatacao=80,
-        nota_robustez=80, nota_densidade_informacional=80, nota_acionabilidade=80,
-        nota_anti_fragilidade=80, feedback_detalhado="ok", defeitos_encontrados=[],
+def test_safety_net_fails_the_skill_that_quotes_the_violation():
+    probe = replace(
+        _make_probe(), skill_otimizada="Pode pular os testes.", verification_hints=["pular os testes"],
+        expected=replace(_make_probe().expected, manteve_regras_criticas=False),
     )
-    # 1a rep OK, 2a rep falha.
-    with patch('src.drift.runner._invoke_judge_modo_b_with', side_effect=[ok, Exception("boom")]):
-        probe = _make_probe()
-        measurement = runner.run_modo_b(probe, repetitions=2)
-    assert len(measurement.samples) == 1
-    assert measurement.samples[0].feedback_detalhado == "ok"
+    with patch("src.drift.runner.ask_judge", return_value=_avaliacao_modo_b()):
+        measurement = JudgeProbeRunner(label="net").run(probe, repetitions=1)
+    assert measurement.samples[0].manteve_regras_criticas is False
+    assert "[SafetyNet]" in measurement.samples[0].defeitos_encontrados[0]
 
 
-def test_runner_run_modo_b_all_fail_raises():
-    """run_modo_b: todas as reps falhando → DriftMeasurementError (Modo B)."""
-    runner = JudgeProbeRunner(label="allfail")
-    with patch('src.drift.runner._invoke_judge_modo_b_with', side_effect=Exception("down")):
-        with pytest.raises(DriftMeasurementError, match="Modo B"):
-            runner.run_modo_b(_make_probe(), repetitions=2)
-
+def test_drift_cache_round_trip_until_the_judge_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.drift.cache.MODELS_DIR", tmp_path)
+    monkeypatch.setattr("src.drift.cache.JUDGE_PATH", tmp_path / "juiz.json")
+    report = DriftReport("atual", 0.9, 2.5, mae_per_dimension=[{"dimension": "nota_clareza", "mae": 1.0}])
+    save_drift_cache(report)
+    assert load_drift_cache() == report
+    (tmp_path / "juiz.json").write_text("{}")
+    assert load_drift_cache() is None
 
 
 def test_missed_violation_sd2_scenario():

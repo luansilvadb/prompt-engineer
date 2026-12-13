@@ -5,6 +5,10 @@ import litellm
 from pathlib import Path
 from dotenv import load_dotenv
 
+MODELS_DIR = Path('src/outputs/models')
+JUDGE_PATH = MODELS_DIR / 'avaliador_modo_b_otimizado.json'
+
+
 def _get_env_path() -> Path:
     """Retorna o caminho para o arquivo .env, suportando execução local e PyInstaller."""
     if getattr(sys, 'frozen', False):
