@@ -5,7 +5,7 @@ import threading
 from typing import Any
 
 from src.domain.config import MCTSConfig, load_mcts_config
-from src.experience_store_sqlite import SqliteExperienceStore, create_experience_store
+from src.experience_store import SqliteExperienceStore
 from src.infrastructure.dspy_impl import (
     DSPyAvaliadorModoB,
     DSPyMutadorCognitivoAgent,
@@ -39,7 +39,7 @@ class Container:
 
     def get_experience_store(self) -> SqliteExperienceStore:
         if self._experience_store is None:
-            self._experience_store = create_experience_store()
+            self._experience_store = SqliteExperienceStore()
         return self._experience_store
 
     def optimizer_parts(self) -> dict[str, Any]:

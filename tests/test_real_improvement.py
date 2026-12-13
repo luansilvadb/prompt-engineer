@@ -19,8 +19,7 @@ from dspy.utils.dummies import DummyLM
 
 from src.domain.config import load_mcts_config
 from src.domain.mcts import MCTSNode
-from src.experience_store import Experience, hash_instruction
-from src.experience_store_sqlite import create_experience_store
+from src.experience_store import Experience, SqliteExperienceStore, hash_instruction
 from src.infrastructure.dspy_impl import (
     DSPyMutadorCognitivoAgent,
     DSPyProvaPratica,
@@ -139,7 +138,7 @@ def optimize(mock_heavy_evaluators, monkeypatch, tmp_path):
     monkeypatch.setattr("time.sleep", lambda seconds: None)
 
     def _run(lm, skill=ORIGINAL, rules="", **config):
-        store = create_experience_store(db_path=":memory:")
+        store = SqliteExperienceStore(db_path=":memory:")
         store.add(Experience(
             skill_hash=hash_instruction(skill), mutation_strategy="mutador_cognitivo", delta_reward=-0.5,
             absolute_reward=0.05, feedback=OLD_FEEDBACK, parent_instruction_hash=hash_instruction(skill),

@@ -9,14 +9,14 @@ from src.teleprompter import (
     compilar_avaliador,
 )
 from src.drift.exceptions import DriftMeasurementError
-from src.domain.store_interfaces import IExperienceStore
+from src.experience_store import SqliteExperienceStore
 
 
 # ── Fixtures ─────────────────────────────────────────────
 
 @pytest.fixture
 def mock_store():
-    store = MagicMock(spec=IExperienceStore)
+    store = MagicMock(spec=SqliteExperienceStore)
     store.experiences = []
     return store
 
@@ -34,7 +34,7 @@ def mock_experience():
 
 class TestBuildTrainset:
     def test_empty_store_returns_empty(self):
-        store = MagicMock(spec=IExperienceStore)
+        store = MagicMock(spec=SqliteExperienceStore)
         store.experiences = []
         result = _build_trainset(store, min_reward=0.8)
         assert result == []
@@ -234,7 +234,7 @@ class TestEvaluateDriftGate:
 # são: lock já adquirido (no_data) e lock liberado após exceção.
 
 class TestCompilarAvaliador:
-    @patch('src.teleprompter.create_experience_store')
+    @patch('src.teleprompter.SqliteExperienceStore')
     @patch('src.teleprompter._build_trainset')
     @patch('src.teleprompter._run_teleprompt')
     @patch('src.teleprompter._evaluate_drift_gate')
@@ -252,7 +252,7 @@ class TestCompilarAvaliador:
         result = compilar_avaliador()
         assert result in ('compiled', 'no_data')  # depende se lock já está em uso
 
-    @patch('src.teleprompter.create_experience_store')
+    @patch('src.teleprompter.SqliteExperienceStore')
     @patch('src.teleprompter._build_trainset')
     def test_empty_trainset_returns_no_data(self, mock_build, mock_store_factory, mock_store):
         """Store sem experiências → retorna 'no_data'."""

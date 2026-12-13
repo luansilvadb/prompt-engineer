@@ -1,14 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
-
-from src.signatures import AvaliacaoModoB
-
-
-class IAiFramework(Protocol):
-    def context(self, lm: Any) -> Any:
-        ...
+from typing import Protocol
 
 
 @dataclass(frozen=True)
@@ -63,16 +56,6 @@ class IMutadorCognitivoAgent(Protocol):
         feedback_juiz: str,
         estrategia_mutacao: str,
     ) -> MutadorCognitivoAgentOutput:
-        ...
-
-
-class IAvaliadorModoB(Protocol):
-    def __call__(
-        self,
-        skill_original: str,
-        skill_otimizada: str,
-        regras_adicionais: str,
-    ) -> AvaliacaoModoB:
         ...
 
 

@@ -69,7 +69,7 @@ class FakeProof:
 def mock_optimizer_factory(mock_heavy_evaluators):
     """Cria um ``Optimizer`` com todas as dependências falsas. A prova já tem os pedidos e aprova qualquer versão."""
     from src.domain.config import MCTSConfig
-    from src.experience_store_sqlite import create_experience_store
+    from src.experience_store import SqliteExperienceStore
     from src.mutation_strategies.bandit import MutationBandit
     from src.mutation_strategies.registry import StrategyRegistry
     from src.optimizer import Optimizer
@@ -90,7 +90,7 @@ def mock_optimizer_factory(mock_heavy_evaluators):
             'agent': MagicMock(),
             'agent_cognitivo': MagicMock(),
             'prova_pratica': FakeProof(skill_original),
-            'experience_store': create_experience_store(db_path=":memory:"),
+            'experience_store': SqliteExperienceStore(db_path=":memory:"),
             'bandit': MutationBandit(),
             'strategy_registry': StrategyRegistry(),
         }

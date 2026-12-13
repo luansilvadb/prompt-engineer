@@ -22,20 +22,19 @@ from src.domain.agent_interfaces import (
     ISelfReflectiveAgent,
     IStrategyDiscoverer,
 )
-from src.domain.bandit_interfaces import IMutationBandit, IStrategyRegistry
 from src.domain.config import MCTSConfig
 from src.domain.events import CostEventPayload, IJobEventEmitter, NodeEventPayload
 from src.domain.mcts import MCTSNode
 from src.domain.selection_policies import create_selection_policy
-from src.domain.store_interfaces import IExperienceStore
 from src.evaluators.practical_proof import MAX_SIZE_RATIO, NEUTRAL_SCORE, REQUESTS, PracticalProof
 from src.evaluators.preservation_lexicon import languages
 from src.evaluators.value import estimate_value
-from src.experience_store import Experience, hash_instruction
+from src.experience_store import Experience, SqliteExperienceStore, hash_instruction
+from src.mutation_strategies.bandit import MutationBandit
+from src.mutation_strategies.registry import DISCOVER, StrategyRegistry
 from src.mutation_strategies.registry import registry as global_registry
 from src.signatures import MutadorCognitivoOutput, _validate_raciocinio, calcular_delta_reward
 
-DISCOVER = "__DISCOVER__"
 COMPOSITE = "composite:"
 STRATEGIES_PER_NODE = 3  # tentativas de expandir um nó, cada uma com outra estratégia
 CALLS_PER_MUTATION = 3  # a mesma chamada, depois de limite de uso ou de demora
@@ -60,9 +59,9 @@ class Optimizer:
         strategy_discoverer: IStrategyDiscoverer,
         agent: ISelfReflectiveAgent,
         agent_cognitivo: IMutadorCognitivoAgent,
-        experience_store: IExperienceStore,
-        bandit: IMutationBandit,
-        strategy_registry: IStrategyRegistry,
+        experience_store: SqliteExperienceStore,
+        bandit: MutationBandit,
+        strategy_registry: StrategyRegistry,
         prova_pratica: IProvaPratica,
         regras_adicionais: str = "",
     ) -> None:
@@ -184,9 +183,9 @@ class Optimizer:
                 by_name[name] = coalesced[key] = dict(info)
                 continue
             total = by_name[name]
-            for field in ("count", "total_delta", "total_reward"):
-                total[field] = total.get(field, 0) + info.get(field, 0)
-            total["mean_delta"] = total["total_delta"] / max(1, total["count"])
+            total["count"] += info["count"]
+            total["total_delta"] += info["total_delta"]
+            total["mean_delta"] = total["total_delta"] / total["count"]
         return coalesced
 
     # ── Chamadas ao modelo, custo e tempo ─────────────────────────────────────
@@ -747,7 +746,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
         with self.lock:
             calls = self._llm_call_count
             self.mutation_bandit.update(strategy, shaped)
-            self.mutation_bandit.record_cost(strategy, calls, calls * TOKENS_PER_CALL, score > 0.0)
+            self.mutation_bandit.record_cost(strategy, calls, score > 0.0)
             self.experience_store.add(
                 Experience(
                     skill_hash=hash_instruction(self.skill_original),

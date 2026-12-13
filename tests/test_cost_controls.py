@@ -43,41 +43,39 @@ class TestConfigNewParams:
 class TestBanditCostTracking:
     def test_record_cost_success(self):
         mb = MutationBandit()
-        mb.record_cost('mutador_cognitivo', 10, 20000, success=True)
+        mb.record_cost('mutador_cognitivo', 10, success=True)
         assert mb._total_llm_calls['mutador_cognitivo'] == 10
-        assert mb._estimated_tokens['mutador_cognitivo'] == 20000
         assert mb._successful_expansions['mutador_cognitivo'] == 1
 
     def test_record_cost_failure(self):
         mb = MutationBandit()
-        mb.record_cost('test_strat', 5, 10000, success=False)
+        mb.record_cost('test_strat', 5, success=False)
         assert mb._total_llm_calls['test_strat'] == 5
         assert mb._successful_expansions['test_strat'] == 0  # unchanged
 
     def test_record_cost_accumulates(self):
         mb = MutationBandit()
-        mb.record_cost('s', 3, 6000, True)
-        mb.record_cost('s', 7, 14000, True)
-        mb.record_cost('s', 2, 4000, False)
+        mb.record_cost('s', 3, True)
+        mb.record_cost('s', 7, True)
+        mb.record_cost('s', 2, False)
         assert mb._total_llm_calls['s'] == 12
         assert mb._successful_expansions['s'] == 2
 
     def test_get_stats_includes_cost_fields(self):
         mb = MutationBandit()
-        mb.record_cost('s', 10, 20000, True)
+        mb.record_cost('s', 10, True)
         stats = mb.get_stats()
         assert stats['s'].total_llm_calls == 10
-        assert stats['s'].estimated_tokens == 20000
         assert stats['s'].successful_expansions == 1
 
     def test_ucb_cost_penalty_when_above_median(self):
         """Estratégia com custo elevado recebe penalidade no score UCB."""
         mb = MutationBandit()
         # Estratégia barata: 1 chamada por aprovação
-        mb.record_cost('cheap', 1, 2000, True)
+        mb.record_cost('cheap', 1, True)
         mb.update('cheap', 0.5)
         # Estratégia cara: 20 chamadas por aprovação (>> 1.5x mediana)
-        mb.record_cost('expensive', 20, 40000, True)
+        mb.record_cost('expensive', 20, True)
         mb.update('expensive', 0.5)
 
         total_pulls = sum(mb._counts.values())
@@ -91,7 +89,7 @@ class TestBanditCostTracking:
         """Estratégias sem expansões bem-sucedidas não são penalizadas."""
         mb = MutationBandit()
         mb.update('no_success', 0.5)  # tem reward mas 0 successful_expansions
-        mb.record_cost('no_success', 100, 200000, success=False)
+        mb.record_cost('no_success', 100, success=False)
 
         total_pulls = sum(mb._counts.values())
         score = mb._ucb_score('no_success', total_pulls)

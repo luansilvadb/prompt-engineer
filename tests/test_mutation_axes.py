@@ -1,8 +1,7 @@
 """Testes dos quatro eixos de mutação."""
 import pytest
 
-from src.experience_store import Experience
-from src.experience_store_sqlite import SqliteExperienceStore
+from src.experience_store import Experience, SqliteExperienceStore
 from src.mutation_strategies.registry import StrategyRegistry
 
 # ── Task 5.1: Registry contém 5 estratégias ──────────────────────────────────
@@ -91,29 +90,6 @@ class TestExperienceStoreNewMethods:
         self._add_exp(store, 0.5, "ok", long_instr)
         results = store.get_effective_blocks(top_k=5)
         assert all(len(r['instruction']) <= 500 for r in results)
-
-    def test_get_ab_test_cases_returns_experiences(self, store):
-        self._add_exp(store, 0.1, "feedback1", "i1")
-        self._add_exp(store, 0.2, "feedback2", "i2")
-        self._add_exp(store, 0.1, "no_feedback" if False else "feedback3", "i3")
-        results = store.get_ab_test_cases(skill_hash="hash1", top_k=10)
-        assert len(results) > 0
-        assert all(isinstance(e, Experience) for e in results)
-        assert all(e.feedback != '' for e in results)
-
-    def test_get_ab_test_cases_filters_by_skill_hash(self, store):
-        self._add_exp(store, 0.1, "fb", "i1")
-        store.add(Experience(
-            skill_hash="other_hash",
-            mutation_strategy="ms",
-            delta_reward=0.1,
-            absolute_reward=0.5,
-            feedback="other",
-            instruction="other_i",
-            parent_instruction="parent",
-        ))
-        results = store.get_ab_test_cases(skill_hash="hash1", top_k=10)
-        assert all(e.skill_hash == "hash1" for e in results)
 
 
 # ── Injeção de dados dinâmicos ──────────────────────────────────────────────────

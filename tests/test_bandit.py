@@ -3,8 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.mutation_strategies.bandit import MutationBandit
-from src.domain.bandit_interfaces import BanditStats
+from src.mutation_strategies.bandit import BanditStats, MutationBandit
 
 
 def test_bandit_cognitivo_prior_counts():
@@ -243,7 +242,6 @@ def test_get_stats_returns_banditstats_for_every_arm():
         assert isinstance(stat, BanditStats)
         assert stat.strategy_key == key
         assert stat.count == bandit._counts[key]
-        assert stat.total_reward == bandit._rewards[key]
         assert stat.mean_delta == pytest.approx(
             bandit._rewards[key] / max(1, bandit._counts[key])
         )
@@ -397,4 +395,3 @@ class TestBanditComposition:
         assert composite_key in stats
         assert stats[composite_key].count == 2
         assert stats[composite_key].mean_delta == pytest.approx(0.7)
-        assert stats[composite_key].total_reward == pytest.approx(1.4)

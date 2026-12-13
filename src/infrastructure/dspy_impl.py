@@ -13,7 +13,6 @@ from src.domain.agent_interfaces import (
     IStrategyDiscoverer,
     ISelfReflectiveAgent,
     IMutadorCognitivoAgent,
-    IAvaliadorModoB,
     IProvaPratica,
     VereditoComparacao,
 )
@@ -312,7 +311,7 @@ class NormalizingLM(dspy.LM):
         return getattr(self._wrapped_lm, name)
 
 
-class DSPyAvaliadorModoB(IAvaliadorModoB):
+class DSPyAvaliadorModoB:
     def __init__(self, predictor=None):
         self._predictor = predictor or dspy.ChainOfThought(AvaliadorModoBSignature)
         # Normalização de schema (hyphen→underscore) é injetada globalmente
