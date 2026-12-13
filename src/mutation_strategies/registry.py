@@ -133,6 +133,9 @@ class StrategyRegistry:
         return None
 
     def get_prompt(self, key: str) -> str:
+        if key.startswith(_COMPOSITE) and key not in self.strategies:
+            prompts = map(self.get_prompt, key.removeprefix(_COMPOSITE).split("+"))
+            return "\n\n--- PRÓXIMA ESTRATÉGIA ---\n\n".join(filter(None, prompts))
         return self.strategies.get(key, {}).get("prompt", "")
 
     def get_name(self, key: str) -> str:

@@ -42,6 +42,32 @@ def test_composite_with_cognitive_axis_uses_both_agents(mock_optimizer_factory):
     assert (opt.agent_cognitivo.call_count, opt.agent.call_count) == (1, 1)
 
 
+def test_composite_from_history_goes_in_a_single_call(mock_optimizer_factory, monkeypatch):
+    """Uma composição do histórico volta do bandit como chave, não como lista: vai inteira numa chamada só, com o
+    prazo de uma estratégia isolada, e recusada dá lugar a composições de 2 e de 3 etapas."""
+    monkeypatch.setattr("src.optimizer.time.sleep", lambda seconds: None)
+    opt = mock_optimizer_factory(skill_original=ORIGINAL, prova_pratica=FakeProof(ORIGINAL, new_wins=False))
+    key = "composite:compressao_formalizacao+variacao_tom"
+    opt.mutation_bandit.load_priors({key: {"count": 4, "mean_delta": 0.4}})
+    versions = (f"Resuma o texto em três frases ({i})." for i in range(6))
+    calls = []
+
+    def ask(_agent, timeout_s, **fields):
+        calls.append((timeout_s, fields["estrategia_mutacao"]))
+        return MagicMock(nova_instrucao=next(versions), critica="c"), 1.0
+
+    opt._ask = ask
+    leaf = MCTSNode(ORIGINAL)
+
+    assert opt._expand_node(leaf) is leaf
+
+    assert key in leaf.tried_strategies
+    compress, tone = map(opt._strategy_registry.get_prompt, ["compressao_formalizacao", "variacao_tom"])
+    joined = f"{compress}\n\n--- PRÓXIMA ESTRATÉGIA ---\n\n{tone}"
+    assert calls[0] == (opt.config.llm_timeout, opt._with_standing_orders(joined))
+    assert [timeout for timeout, _ in calls[1:]] == [opt.config.composite_timeout_s] * (2 + 3)
+
+
 def test_rejected_version_does_not_become_a_node(mock_optimizer_factory, monkeypatch):
     """Versão recusada na prova prática: nenhum filho, e a estratégia fica marcada como falha."""
     monkeypatch.setattr("src.optimizer.time.sleep", lambda seconds: None)

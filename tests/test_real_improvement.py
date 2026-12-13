@@ -391,10 +391,10 @@ def test_ordem_de_idioma_em_todas_as_estrategias(mock_optimizer_factory):
 def test_ordem_de_idioma_em_cada_etapa_da_estrategia_composta(mock_optimizer_factory):
     agent = _rewriter()
     opt = mock_optimizer_factory(skill_original=ORIGINAL, agent=agent, agent_cognitivo=agent)
-    strategy = opt._strategy_registry.get_composite_key(opt._known_strategies()[:2])
+    axes = opt._known_strategies()[:2]
     agent.side_effect = [_rewriter(ALMOST).return_value, _rewriter(BETTER).return_value]
 
-    with patch.object(opt, "_pick_strategy", return_value=strategy):
+    with patch.object(opt, "_pick_strategy", return_value=axes):
         child = opt._expand_node(MCTSNode(ORIGINAL))
 
     assert child.instruction == BETTER

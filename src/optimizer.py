@@ -7,6 +7,7 @@ triagem da prova prática decide se a candidata vira nó. No fim, só a melhor d
 import contextvars
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -327,11 +328,15 @@ class Optimizer:
         with self.lock:
             return [key for key in self._strategy_registry.get_all_keys() if key != DISCOVER]
 
-    def _pick_strategy(self, leaf: MCTSNode, force_known: bool = False) -> str:
-        """Chave da estratégia que o bandit escolheu. ``force_known`` troca a descoberta por uma já conhecida."""
+    def _strategy_key(self, chosen: str | list[str]) -> str:
+        return self._strategy_registry.get_composite_key(chosen) if isinstance(chosen, list) else chosen
+
+    def _pick_strategy(self, leaf: MCTSNode, force_known: bool = False) -> str | list[str]:
+        """Uma estratégia, para uma chamada só, ou uma lista delas, para aplicar uma por vez.
+
+        Uma composição que já está no histórico é uma estratégia como as outras: o bandit devolve a chave dela.
+        ``force_known`` troca a descoberta por uma estratégia já conhecida."""
         chosen = self.mutation_bandit.select()
-        if isinstance(chosen, list):
-            return self._strategy_registry.get_composite_key(chosen)
         if chosen != DISCOVER:
             return chosen
         if not force_known:
@@ -340,12 +345,12 @@ class Optimizer:
         self._log(f"    [FirstExpansion] {DISCOVER} bloqueado para nó virgem. Usando {strategy}.")
         return strategy
 
-    def _try_fallback_strategy(self, leaf: MCTSNode, failed: set[str]) -> str | None:
-        """Sorteia de novo até sair uma estratégia que ainda não falhou neste nó."""
+    def _try_fallback_strategy(self, leaf: MCTSNode, failed: set[str]) -> str | list[str] | None:
+        """Sorteia de novo até sair uma que ainda não falhou neste nó. Aqui toda composição volta como lista."""
         for attempt in range(1, 6):
-            strategy = self._pick_strategy(leaf)
+            strategy = self._strategy_key(self._pick_strategy(leaf))
             if strategy not in failed:
-                return strategy
+                return strategy.removeprefix(COMPOSITE).split("+") if strategy.startswith(COMPOSITE) else strategy
             name = self._strategy_registry.get_name(strategy)
             self._log(f'    [Fallback] Estratégia "{name}" já falhou (tentativa {attempt}/5). Selecionando outra...')
         self._log("    [Fallback] Nenhuma estratégia alternativa disponível após 5 tentativas.")
@@ -470,17 +475,17 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
         except Exception as e:
             self._error(f"[!] nova_instrucao secoes cognitivas invalidas: {e}")
 
-    def _rewrite(self, leaf: MCTSNode, strategy: str, critica: str, lessons: str, nota: str) -> tuple[str, str, bool]:
-        """Aplica a estratégia ao texto do nó; numa composição, um eixo por vez, cada um sobre o texto do anterior."""
-        composite = strategy.startswith(COMPOSITE)
-        timeout = self.config.composite_timeout_s if composite else self.config.llm_timeout
+    def _rewrite(
+        self, leaf: MCTSNode, steps: list[str], timeout: float, critica: str, lessons: str, nota: str
+    ) -> tuple[str, str, bool]:
+        """Aplica uma estratégia por vez, cada uma sobre o texto que a anterior devolveu."""
         text, generated = leaf.instruction, False
-        for axis in strategy.removeprefix(COMPOSITE).split("+"):
-            prompt = self._inject_dynamic_data(axis, self._strategy_registry.get_prompt(axis))
+        for strategy in steps:
+            prompt = self._inject_dynamic_data(strategy, self._strategy_registry.get_prompt(strategy))
             text, critica, generated = self._try_generate_mutation(
-                text, axis, prompt, critica + lessons, nota, critica, timeout
+                text, strategy, prompt, critica + lessons, nota, critica, timeout
             )
-            if not generated:
+            if not generated or self._iteration_circuit_broken:
                 break
         return text, critica, generated
 
@@ -566,7 +571,7 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
     def _expand_node(self, leaf: MCTSNode) -> MCTSNode:
         """Devolve um filho aprovado na triagem ou, se nenhuma das 3 estratégias der um, o próprio nó.
 
-        Quando a 1ª é isolada e falha, a 2ª é uma composição de 2 eixos; se for recusada, a 3ª tem 3."""
+        Quando a 1ª vai numa chamada só e falha, a 2ª é uma composição de 2 eixos; se for recusada, a 3ª tem 3."""
         if leaf.depth >= self.config.max_depth:
             self._log(f"    [Max Depth] Nó atingiu profundidade máxima ({self.config.max_depth}). Bloqueando expansão.")
             return leaf
@@ -585,36 +590,40 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
             step = f"[*] Expandindo nó (Tentativa {attempt + 1}/{STRATEGIES_PER_NODE})"
             if forced_axes:
                 self._log(f"{step} | Abordagem gradativa: composição ({forced_axes} eixos) | Nota: {nota}")
-                strategy = self._strategy_registry.get_composite_key(
-                    self.mutation_bandit.force_composition(forced_axes)
-                )
+                chosen = self.mutation_bandit.force_composition(forced_axes)
                 forced_axes = 0
             else:
-                strategy = self._pick_strategy(leaf, force_known=attempt == 0 and not failed)
-                if strategy in failed:
-                    strategy = self._try_fallback_strategy(leaf, failed)
-                if strategy is None:
-                    self._log(
-                        "    [!] Todas as estratégias conhecidas já falharam para este nó. Retornando sem expansão."
-                    )
-                    return leaf
+                chosen = self._pick_strategy(leaf, force_known=attempt == 0 and not failed)
+                if self._strategy_key(chosen) in failed:
+                    chosen = self._try_fallback_strategy(leaf, failed)
+                    if chosen is None:
+                        self._log(
+                            "    [!] Todas as estratégias conhecidas já falharam para este nó. "
+                            "Retornando sem expansão."
+                        )
+                        return leaf
             if attempt > 0:
                 time.sleep(2 * attempt)
 
+            composite = isinstance(chosen, list)
+            strategy = self._strategy_key(chosen)
             name = self._strategy_registry.get_name(strategy) or strategy
             if not self._try_reserve_strategy(leaf, strategy):
                 self._log(f"    [Reserva] Estratégia {name} já reservada por outra thread. Tentando outra estratégia...")
                 continue
             try:
                 self._log(f"{step} | Estratégia: {name} | Nota: {nota}")
-                text, new_critica, generated = self._rewrite(leaf, strategy, critica, lessons, nota)
+                steps = chosen if composite else [chosen]
+                timeout = self.config.composite_timeout_s if composite else self.config.llm_timeout
+                text, new_critica, generated = self._rewrite(leaf, steps, timeout, critica, lessons, nota)
                 if self._iteration_circuit_broken or self._check_iteration_abort():
                     return leaf
 
-                composite = strategy.startswith(COMPOSITE)
                 if generated or not composite:
                     critica = new_critica
-                    if strategy.count("+") == attempt:
+                    single_lost = attempt == 0 and not composite
+                    pair_lost = attempt == 1 and composite and len(steps) == 2
+                    if single_lost or pair_lost:
                         forced_axes = attempt + 2
                 if generated and self._is_candidate_valid(text, leaf, name):
                     verdict = self._proof.judge(text)
@@ -771,8 +780,9 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
             "timestamp": _utc_now(),
             "iteration": self._expand_count,
         }
-        path = Path("outputs/strategies") / f"checkpoint_{self.job_id}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        folder = os.path.join("outputs", "strategies")
+        os.makedirs(folder, exist_ok=True)
+        path = Path(folder, f"checkpoint_{self.job_id}.json")
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         self._log(
             f"    [Checkpoint] Melhor nó salvo: score={score:.3f}, "

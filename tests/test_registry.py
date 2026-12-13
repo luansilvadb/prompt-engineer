@@ -37,3 +37,11 @@ class TestCompositeStrategies:
         """get_name para chave composite: deve resolver dinamicamente."""
         name = StrategyRegistry().get_name('composite:mutador_cognitivo+enriquecimento_exemplos')
         assert name == 'Composição: Mutador Cognitivo + Enriquecimento com Exemplos'
+
+    def test_get_prompt_for_composite_key_resolves(self):
+        """get_prompt para chave composite: junta os prompts das partes; uma parte desconhecida não conta."""
+        registry = StrategyRegistry()
+        prompt = registry.get_prompt('composite:mutador_cognitivo+não_existe+compressao_formalizacao')
+        parts = [registry.get_prompt(key) for key in ('mutador_cognitivo', 'compressao_formalizacao')]
+        assert all(parts)
+        assert prompt == '\n\n--- PRÓXIMA ESTRATÉGIA ---\n\n'.join(parts)
