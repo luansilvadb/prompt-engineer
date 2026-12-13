@@ -10,11 +10,16 @@ from src.signatures import AvaliacaoModoB
 
 # ── SubTask 6.1: Avaliação pós-implementação ──────────────────────────────────
 
+# A mutada diz a mesma coisa: nestes testes quem decide é a nota do juiz, não a checagem de preservação.
+ORIGINAL = "Resuma o texto em três frases."
+MUTADA = "Faça um resumo do texto com 3 frases."
+
+
 class TestPostEval:
     @pytest.fixture
     def optimizer_with_post_eval(self, mock_optimizer_factory):
         """Cria um Optimizer com avaliador_modo_b mockado explicitamente."""
-        opt = mock_optimizer_factory(skill_original="Skill original de teste")
+        opt = mock_optimizer_factory(skill_original=ORIGINAL)
         opt.config = MCTSConfig(
             max_iterations=100, c_param=1.41, gamma=0.95,
             progressive_alpha=1.0, progressive_c=10.0, value_threshold=0.3,
@@ -64,7 +69,7 @@ class TestPostEval:
         case.feedback = "feedback de teste"
 
         approved, mean_orig, mean_mut, avg_def_orig, avg_def_mut = opt._run_post_eval(
-            "instruction_original", "instruction_mutada", [case]
+            ORIGINAL, MUTADA, [case]
         )
 
         assert approved, "Post-Eval deveria aprovar melhoria comportamental (0 vs 3 defeitos)"
@@ -90,7 +95,7 @@ class TestPostEval:
         case.feedback = "feedback de teste"
 
         approved, mean_orig, mean_mut, _, _ = opt._run_post_eval(
-            "instruction_original", "instruction_mutada", [case]
+            ORIGINAL, MUTADA, [case]
         )
 
         assert not approved, "Post-Eval deveria rejeitar quando não há melhoria (delta=0)"
@@ -112,7 +117,7 @@ class TestPostEval:
         case.feedback = "feedback de teste"
 
         approved, mean_orig, mean_mut, _, _ = opt._run_post_eval(
-            "instruction_original", "instruction_mutada", [case]
+            ORIGINAL, MUTADA, [case]
         )
 
         # mutada com manteve_regras_criticas=False → score 0.0
@@ -120,14 +125,14 @@ class TestPostEval:
         assert not approved, "Post-Eval deveria rejeitar mutação que quebra regras críticas"
 
     def test_post_eval_empty_cases_approves(self, optimizer_with_post_eval):
-        """Sem casos de teste → approved=True (warm-up)."""
+        """Sem casos de teste, aprova a mutada que mantém as exigências da original."""
         opt = optimizer_with_post_eval
 
         approved, mean_orig, mean_mut, avg_def_orig, avg_def_mut = opt._run_post_eval(
-            "instruction_original", "instruction_mutada", []
+            ORIGINAL, MUTADA, []
         )
 
-        assert approved, "Post-Eval deveria aprovar sem casos de teste (warm-up)"
+        assert approved, "Post-Eval deveria aprovar sem casos de teste quando nada se perde"
         assert mean_orig == 0.0
         assert mean_mut == 0.0
 
@@ -138,7 +143,7 @@ class TestExpandNodeComposite:
     @pytest.fixture
     def opt_with_composite_bandit(self, mock_optimizer_factory):
         """Cria um Optimizer cujo bandit retorna composição e o agent mockado gera output válido."""
-        opt = mock_optimizer_factory(skill_original="Skill original de teste")
+        opt = mock_optimizer_factory(skill_original="Instrução original")
         opt.config = MCTSConfig(
             max_iterations=100, c_param=1.41, gamma=0.95,
             progressive_alpha=1.0, progressive_c=10.0, value_threshold=0.3,
@@ -242,7 +247,7 @@ class TestPostEvalRejectionAfterAB:
     @pytest.fixture
     def opt_for_rejection(self, mock_optimizer_factory):
         """Cria um Optimizer com gate A/B permissivo e post-eval restritivo."""
-        opt = mock_optimizer_factory(skill_original="Skill original de teste")
+        opt = mock_optimizer_factory(skill_original="Instrução original")
         opt.config = MCTSConfig(
             max_iterations=100, c_param=1.41, gamma=0.95,
             progressive_alpha=1.0, progressive_c=10.0, value_threshold=0.3,

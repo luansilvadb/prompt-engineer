@@ -3,6 +3,7 @@ import re
 import logging
 from pathlib import Path
 from src.signatures import Avaliacao, AvaliacaoModoB
+from src.utils.fresh_answers import wants_fresh_answer
 from src.utils.unicode_sanitizer import _sanitize_unicode_for_api
 from src.infrastructure.judge_module import JudgeModule
 from src.domain.agent_interfaces import (
@@ -264,7 +265,11 @@ class NormalizingLM(dspy.LM):
         return await self._wrapped_lm.aforward(prompt=prompt, messages=messages, **kwargs)
 
     def __call__(self, prompt=None, messages=None, **kwargs):
-        result = super().__call__(prompt=prompt, messages=messages, **kwargs)
+        if wants_fresh_answer():
+            kwargs["cache"] = False
+        if messages is not None:  # o DSPy 3.5 recusa o parâmetro, mesmo vazio
+            kwargs["messages"] = messages
+        result = super().__call__(prompt, **kwargs)
         if isinstance(result, list):
             normalized = []
             for r in result:

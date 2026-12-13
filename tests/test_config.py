@@ -1,6 +1,11 @@
+import json
 import os
 from contextlib import contextmanager
 from unittest.mock import patch, MagicMock
+
+import dspy
+import litellm
+import pytest
 
 from src.config import (
     get_drift_thresholds,
@@ -10,6 +15,8 @@ from src.config import (
     setup,
 )
 from src.domain.config import load_mcts_config
+from src.infrastructure.dspy_impl import DSPyAvaliadorModoB
+from src.utils.fresh_answers import fresh_answers
 
 
 def test_cognitivo_config_defaults(monkeypatch):
@@ -223,6 +230,27 @@ def test_litellm_sanitization_patch():
     assert '\u2014' not in sanitized_content
     assert '—' not in sanitized_content
     assert '--' in sanitized_content
+
+
+@pytest.mark.parametrize('adapter', [None, dspy.JSONAdapter()], ids=['chat', 'json'])
+def test_setup_real_limpa_unicode_no_pedido_e_hifen_na_resposta(monkeypatch, provedor_local, adapter):
+    """Os dois ajustes dependem de como o DSPy chama o litellm; por isso requirements.txt limita a versão."""
+    endereco, pedidos = provedor_local
+    monkeypatch.setenv('LITELLM_LOG', 'ERROR')
+    monkeypatch.setattr(litellm, 'completion', litellm.completion)  # setup() troca a função: desfaz no fim
+    monkeypatch.setattr(litellm, '_sanitization_patched', False, raising=False)
+    monkeypatch.setattr(litellm, 'drop_params', litellm.drop_params)
+    monkeypatch.setattr('src.config.dspy.configure', lambda **_: None)
+    lm = setup(model_name='juiz-simulado', model_prefix='openai', api_base=endereco, api_key='x')
+
+    with dspy.context(lm=lm, adapter=adapter), fresh_answers():
+        resultado = DSPyAvaliadorModoB()(
+            skill_original='Olá — não altere citações', skill_otimizada='Olá', regras_adicionais='Só isso.'
+        )
+
+    assert resultado.nota_anti_fragilidade == 80.0
+    assert pedidos
+    assert all(json.dumps(json.loads(p), ensure_ascii=False).isascii() for p in pedidos)
 
 
 @contextmanager

@@ -18,6 +18,7 @@ import uuid
 import threading
 import concurrent.futures
 import statistics
+from contextlib import nullcontext
 from typing import Tuple
 
 from src.domain.agent_interfaces import (
@@ -38,9 +39,11 @@ from src.evaluators import (
     ValueEstimator,
     calculate_density_multiplier,
     calculate_semantic_penalty,
+    check_preservation,
     compute_lexical_density,
     evaluate_heuristics,
 )
+from src.utils.fresh_answers import fresh_answers
 from src.mutation_strategies.api import get_strategy_description
 
 
@@ -212,7 +215,8 @@ class Optimizer:
             node.add_virtual_loss()
         return node
 
-    def simulation(self, instruction: str) -> Tuple[float, str]:
+    def simulation(self, instruction: str, use_cache: bool = True) -> Tuple[float, str]:
+        """Nota da instrução segundo o juiz. ``use_cache=False`` obriga uma chamada nova."""
         if self._emitter.is_cancelled():
             return 0.0, 'Cancelado pelo usuário.'
         try:
@@ -228,25 +232,26 @@ class Optimizer:
 
             # 2. Tabela de Transposição & Simulation Cache Hit
             hash_key = hash_instruction(instruction)
-            trans_node = self.transposition_table.get(hash_key)
+            trans_node = self.transposition_table.get(hash_key) if use_cache else None
             if trans_node is not None and trans_node.visits > 0:
                 reward = trans_node.q_value / trans_node.visits
                 self._emitter.emit_log(f"    [Transposition Table Hit] Nó reaproveitado via DAG. Recompensa: {reward:.2f}")
                 return reward, trans_node.feedback
 
             with self.lock:
-                if hash_key in self._simulation_cache:
+                if use_cache and hash_key in self._simulation_cache:
                     cached_reward, cached_feedback = self._simulation_cache[hash_key]
                     self._emitter.emit_log(f"    [Simulação Cache Hit] Instrução deduplicada. Recompensa: {cached_reward:.2f}")
                     return cached_reward, cached_feedback
 
             t0 = time.perf_counter()
-            reward, feedback = funcao_de_recompensa(
-                avaliador_modo_b=self.avaliador_modo_b,
-                skill_original=self.skill_original,
-                skill_otimizada=instruction,
-                regras_adicionais=self.regras_adicionais
-            )
+            with nullcontext() if use_cache else fresh_answers():
+                reward, feedback = funcao_de_recompensa(
+                    avaliador_modo_b=self.avaliador_modo_b,
+                    skill_original=self.skill_original,
+                    skill_otimizada=instruction,
+                    regras_adicionais=self.regras_adicionais
+                )
             latency = (time.perf_counter() - t0) * 1000
             self._count_llm_call(latency_ms=latency)  # 1 chamada LLM (avaliador_modo_b)
             if reward == 0.0:
@@ -665,17 +670,28 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         self.notify_node(child)
         return child
 
+    def _preserves_rules(self, gate: str, candidate: str, reference: str) -> bool:
+        """Checagem em código (sem LLM): a candidata mantém regras, formato e comandos da referência."""
+        result = check_preservation(reference, candidate)
+        if not result.approved:
+            self._emitter.emit_log(f'    [{gate}] REJEITADO: a candidata perde exigências. {result.reason}')
+        return result.approved
+
     def _run_ab_gate(self, instruction_original: str, instruction_mutada: str, test_cases: list) -> tuple[bool, float, float]:
         """Gate A/B: avalia original vs mutada contra casos de feedback do experience store.
         
         Returns (approved, score_original, score_mutada).
-        Aprova apenas se score_mutada > score_original + ab_margin_min.
+        Aprova apenas se score_mutada > score_original + ab_margin_min e a mutada preserva as
+        exigências da skill original. Sem casos, decide só pela checagem de preservação.
         """
+        if not self._preserves_rules('Gate A/B', instruction_mutada, self.skill_original):
+            return False, 0.0, 0.0
+
         if not test_cases:
-            self._emitter.emit_log('    [Gate A/B] ⚠️ Operando sem casos de feedback — incerteza alta. Aprovação condicional (warm-up).')
+            self._emitter.emit_log('    [Gate A/B] ⚠️ Operando sem casos de feedback. Só a checagem de preservação decide.')
             with self.lock:
                 self._gates_without_test_cases += 1
-            return True, 0.0, 0.0
+            return self._preserves_rules('Gate A/B', instruction_mutada, instruction_original), 0.0, 0.0
         
         ab_margin = self.config.ab_margin_min
         
@@ -709,8 +725,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                 pass
         
         if not scores_original or not scores_mutada:
-            self._emitter.emit_log('    [Gate A/B] Falha ao avaliar casos. Aprovando por segurança.')
-            return True, 0.0, 0.0
+            self._emitter.emit_log('    [Gate A/B] Falha ao avaliar casos. Só a checagem de preservação decide.')
+            return self._preserves_rules('Gate A/B', instruction_mutada, instruction_original), 0.0, 0.0
         
         mean_orig = statistics.mean(scores_original)
         mean_mut = statistics.mean(scores_mutada)
@@ -739,13 +755,18 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         Usa diretamente self.avaliador_modo_b e analisa métricas comportamentais
         (manteve_regras_criticas, defeitos_encontrados).
         
+        Sem casos, decide só pela checagem de preservação.
+
         Returns (approved, mean_orig, mean_mut, avg_defeitos_orig, avg_defeitos_mut).
         """
+        if not self._preserves_rules('Post-Eval', instruction_mutada, self.skill_original):
+            return False, 0.0, 0.0, 0.0, 0.0
+
         if not test_cases:
-            self._emitter.emit_log('    [Post-Eval] ⚠️ Operando sem casos de teste — incerteza alta. Aprovação condicional (warm-up).')
+            self._emitter.emit_log('    [Post-Eval] ⚠️ Operando sem casos de teste. Só a checagem de preservação decide.')
             with self.lock:
                 self._post_evals_without_test_cases += 1
-            return True, 0.0, 0.0, 0.0, 0.0
+            return self._preserves_rules('Post-Eval', instruction_mutada, instruction_original), 0.0, 0.0, 0.0, 0.0
         
         post_eval_margin = self.config.post_eval_margin_min
         
@@ -791,8 +812,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                 pass
         
         if not scores_original or not scores_mutada:
-            self._emitter.emit_log('    [Post-Eval] Falha ao avaliar casos. Aprovando por segurança.')
-            return True, 0.0, 0.0, 0.0, 0.0
+            self._emitter.emit_log('    [Post-Eval] Falha ao avaliar casos. Só a checagem de preservação decide.')
+            return self._preserves_rules('Post-Eval', instruction_mutada, instruction_original), 0.0, 0.0, 0.0, 0.0
         
         mean_orig = statistics.mean(scores_original)
         mean_mut = statistics.mean(scores_mutada)
@@ -1713,22 +1734,37 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         ))
         return best_node, root_score
 
+    def _fresh_median(self, instruction: str, n_samples: int) -> tuple[float, str, list[float]]:
+        """Mediana de ``n_samples`` notas, cada uma de uma chamada nova ao juiz, com o feedback dela.
+
+        Devolve lista vazia se o usuário cancelar antes da primeira chamada.
+        """
+        samples: list[tuple[float, str]] = []
+        for _ in range(n_samples):
+            if self._emitter.is_cancelled():
+                break
+            samples.append(self.simulation(instruction, use_cache=False))
+        if not samples:
+            return 0.0, 'Cancelado pelo usuário.', []
+        samples.sort(key=lambda sample: sample[0])
+        reward, feedback = samples[len(samples) // 2]
+        with self.lock:
+            self._simulation_cache[hash_instruction(instruction)] = (reward, feedback)
+        return reward, feedback, [r for r, _ in samples]
+
     def _format_best_node(self, root: MCTSNode) -> str:
         best_node, root_score = self._select_and_log_best_node(root)
 
         n_samples = self.config.root_median_samples
+        best_rewards: list[float] = []
         if n_samples > 1 and best_node != root:
-            best_rewards = []
-            for _ in range(n_samples):
-                if self._emitter.is_cancelled():
-                    break
-                r, _ = self.simulation(best_node.instruction)
-                best_rewards.append(r)
+            reward, _, best_rewards = self._fresh_median(best_node.instruction, n_samples)
             if best_rewards:
-                best_rewards.sort()
-                best_node.last_reward = best_rewards[len(best_rewards) // 2]
+                best_node.last_reward = reward
+                # A guarda anti-regressão abaixo compara raw_reward com a mediana da raiz.
+                best_node.raw_reward = reward
                 self._emitter.emit_log(
-                    f'    [BestNode] {n_samples} reavaliacoes: '
+                    f'    [BestNode] {len(best_rewards)} reavaliacoes: '
                     f'{[f"{v:.3f}" for v in best_rewards]}, '
                     f'mediana={best_node.last_reward:.3f}'
                 )
@@ -1744,7 +1780,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         # Se raw_reward == 0 (checkpoint incompleto), usa gate_ab_score como proxy.
         if best_node != root:
             comparison_value = best_node.raw_reward
-            if comparison_value == 0.0 and best_node.gate_ab_score > 0:
+            if comparison_value == 0.0 and not best_rewards and best_node.gate_ab_score > 0:
                 comparison_value = best_node.gate_ab_score
                 self._emitter.emit_log(
                     f'[Guarda Anti-Regressão] Usando gate_ab_score={comparison_value:.3f} '
@@ -1762,7 +1798,12 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                     f'Retornando skill original.'
                 )
                 return root.instruction
-        elif best_node == root:
+            self._emitter.emit_log(
+                f'[Veredito Final] Nó aceito: score={best_score:.3f}, raw={best_node.raw_reward:.3f}, '
+                f'strategy={get_strategy_description(best_node.mutation_strategy)}, '
+                f'depth={best_node.depth}'
+            )
+        else:
             self._emitter.emit_log(
                 f'[!] ATENCAO: Nenhuma otimizacao superou a skill original. '
                 f'O otimizador nao encontrou melhoria significativa. '
@@ -1771,12 +1812,6 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
             self._emitter.emit_log(
                 f'[Veredito Final] Nenhum filho superou a raiz. '
                 f'Retornando skill original. raw={root.raw_reward:.3f}, visits={root.visits}'
-            )
-        else:
-            self._emitter.emit_log(
-                f'[Veredito Final] Nó aceito: score={best_score:.3f}, raw={best_node.raw_reward:.3f}, '
-                f'strategy={get_strategy_description(best_node.mutation_strategy)}, '
-                f'depth={best_node.depth}'
             )
 
         return best_node.instruction
@@ -1787,16 +1822,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
             reward, feedback = self.simulation(root.instruction)
         else:
             self._emitter.emit_log(f'[*] Avaliando a instrucao original (raiz) com mediana de {n_samples}...')
-            rewards, feedbacks = [], []
-            for _ in range(n_samples):
-                if self._emitter.is_cancelled():
-                    break
-                r, f = self.simulation(root.instruction)
-                rewards.append(r); feedbacks.append(f)
-            rewards.sort()
-            idx = len(rewards) // 2
-            reward, feedback = rewards[idx], feedbacks[idx]
-            self._emitter.emit_log(f'    [Raiz] {n_samples} avaliacoes: {[f"{v:.3f}" for v in rewards]}, mediana={reward:.3f}')
+            reward, feedback, rewards = self._fresh_median(root.instruction, n_samples)
+            self._emitter.emit_log(f'    [Raiz] {len(rewards)} avaliacoes: {[f"{v:.3f}" for v in rewards]}, mediana={reward:.3f}')
         root.feedback = feedback
         root.raw_reward = reward  # escala canônica de qualidade para comparação com filhos
         root.last_reward = root.raw_reward  # raiz propaga a mesma escala raw para o primeiro nível
@@ -1908,7 +1935,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         if self._gates_without_test_cases > 0 or self._post_evals_without_test_cases > 0:
             self._emitter.emit_log(
                 f'[*] Avaliações sem dados reais: Gate A/B={self._gates_without_test_cases}, '
-                f'Post-Eval={self._post_evals_without_test_cases} — '
+                f'Post-Eval={self._post_evals_without_test_cases} (só a checagem de preservação decidiu) — '
                 f'considere adicionar casos de teste ao experience store para reduzir incerteza.'
             )
 
