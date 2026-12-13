@@ -19,7 +19,7 @@ from pathlib import Path
 
 from src.domain.agent_interfaces import IProvaPratica
 from src.domain.config import MCTSConfig
-from src.domain.events import CostEventPayload, IJobEventEmitter, NodeEventPayload
+from src.domain.events import JobEventEmitter
 from src.domain.mcts import MCTSNode
 from src.domain.selection_policies import create_selection_policy
 from src.evaluators.practical_proof import MAX_SIZE_RATIO, NEUTRAL_SCORE, REQUESTS, PracticalProof
@@ -51,7 +51,7 @@ class Optimizer:
         self,
         skill_original: str,
         config: MCTSConfig,
-        emitter: IJobEventEmitter,
+        emitter: JobEventEmitter,
         strategy_discoverer: Callable,
         agent: Callable,
         agent_cognitivo: Callable,
@@ -221,13 +221,13 @@ class Optimizer:
         if tried:
             self._log(f"    [Eficiência de Expansão] {won}/{tried} ({won / tried:.1%})")
         self._emitter.emit_cost(
-            CostEventPayload(
-                iteration=iteration + 1,
-                llm_calls=calls,
-                estimated_tokens=calls * TOKENS_PER_CALL,
-                job_id=self.job_id,
-                latency_ms=latency,
-            )
+            {
+                "iteration": iteration + 1,
+                "llm_calls": calls,
+                "estimated_tokens": calls * TOKENS_PER_CALL,
+                "job_id": self.job_id,
+                "latency_ms": latency,
+            }
         )
 
     def _remaining_time(self, cap: float = math.inf) -> float:
@@ -304,19 +304,19 @@ class Optimizer:
     def notify_node(self, node: MCTSNode) -> None:
         try:
             self._emitter.emit_node(
-                NodeEventPayload(
-                    id=node.node_id,
-                    parent_id=node.parent.node_id if node.parent else None,
-                    instruction=node.instruction,
-                    feedback=node.feedback,
-                    critica=node.critica,
-                    q_value=node.q_value,
-                    visits=node.visits,
-                    score=self._screen_score(node),
-                    mutation_strategy=node.mutation_strategy,
-                    depth=node.depth,
-                    job_id=self.job_id,
-                )
+                {
+                    "id": node.node_id,
+                    "parent_id": node.parent.node_id if node.parent else None,
+                    "instruction": node.instruction,
+                    "feedback": node.feedback,
+                    "critica": node.critica,
+                    "q_value": node.q_value,
+                    "visits": node.visits,
+                    "score": self._screen_score(node),
+                    "mutation_strategy": node.mutation_strategy,
+                    "depth": node.depth,
+                    "job_id": self.job_id,
+                }
             )
         except Exception as e:
             self._error(f"[!] Erro ao notificar nó do MCTS: {e}")

@@ -1,19 +1,20 @@
-from typing import List, Optional
+
 from pydantic import BaseModel
+
 
 class OtimizacaoRequestDTO(BaseModel):
     skillOriginal: str
-    modelName: Optional[str] = None
-    modelPrefix: Optional[str] = None
-    apiBase: Optional[str] = None
-    apiKey: Optional[str] = None
-    regrasAdicionais: Optional[List[str]] = None
+    modelName: str | None = None
+    modelPrefix: str | None = None
+    apiBase: str | None = None
+    apiKey: str | None = None
+    regrasAdicionais: list[str] | None = None
 
 class ConfigRequestDTO(BaseModel):
-    modelName: Optional[str] = None
-    modelPrefix: Optional[str] = None
-    apiBase: Optional[str] = None
-    apiKey: Optional[str] = None
+    modelName: str | None = None
+    modelPrefix: str | None = None
+    apiBase: str | None = None
+    apiKey: str | None = None
 
 class ConfigResponseDTO(BaseModel):
     modelName: str
@@ -22,8 +23,8 @@ class ConfigResponseDTO(BaseModel):
     hasApiKey: bool
 
 class CompileRequestDTO(BaseModel):
-    optimizerType: Optional[str] = "bootstrap"
-    minReward: Optional[float] = 0.8
+    optimizerType: str | None = "bootstrap"
+    minReward: float | None = 0.8
 
 class AuditRequestDTO(BaseModel):
     skillText: str

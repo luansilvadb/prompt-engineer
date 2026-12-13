@@ -1,130 +1,94 @@
+"""Os jobs e as skills prontas em disco."""
+
 import datetime
 import json
 import os
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
-JOBS_DIR = Path('src/outputs/jobs')
+JOBS_DIR = Path("src/outputs/jobs")
+SKILLS_DIR = Path("src/outputs/skills")
+
+# A chave da API fica de fora.
+_SAVED_FIELDS = (
+    "status", "original_skill", "result", "logs", "mcts_nodes", "model_name", "model_prefix", "regras_adicionais",
+)
 
 
 def save_optimized_skill(content: str) -> Path:
-    """
-    Salva o conteúdo da skill otimizada em um arquivo com timestamp.
-    Retorna o caminho (Path) do arquivo salvo.
-    """
-    output_dir = Path('src/outputs/skills')
-    output_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-    output_file = output_dir / f'skill_otimizada_{timestamp}.md'
-    output_file.write_text(content, encoding='utf-8')
+    """Guarda uma cópia da skill com a data e a hora no nome. Devolve o caminho."""
+    SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    output_file = SKILLS_DIR / f"skill_otimizada_{datetime.datetime.now():%Y%m%d_%H%M%S}.md"
+    output_file.write_text(content, encoding="utf-8")
     return output_file
 
-def init_store():
+
+def _job_path(job_id: str) -> Path:
+    return JOBS_DIR / f"{job_id}.json"
+
+
+def save_job_data(job_id: str, data: dict) -> None:
+    """Grava num arquivo temporário de nome único e troca. A tela e a otimização podem gravar ao mesmo tempo."""
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    temp_path = JOBS_DIR / f"{job_id}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temp_path, _job_path(job_id))
+    except Exception as e:
+        with suppress(OSError):
+            temp_path.unlink(missing_ok=True)
+        print(f"[Store] Failed to save job {job_id}: {e}")
+
 
 def save_job_state(job_id: str, job) -> None:
-    init_store()
-    file_path = JOBS_DIR / f"{job_id}.json"
+    save_job_data(job_id, {"id": job_id, **{field: getattr(job, field) for field in _SAVED_FIELDS}})
 
-    # We serialize all fields except the events_queue and api keys for security
-    state_dict = {
-        "id": job_id,
-        "status": job.status,
-        "original_skill": job.original_skill,
-        "result": job.result,
-        "logs": job.logs,
-        "mcts_nodes": job.mcts_nodes,
-        "model_name": job.model_name,
-        "model_prefix": job.model_prefix,
-        "regras_adicionais": job.regras_adicionais
-    }
 
-    # Write atomically via temp file with unique suffix to avoid WinError 32
-    # race condition when SSE and background task write concurrently
-    temp_id = uuid.uuid4().hex[:8]
-    temp_path = file_path.with_suffix(f".{temp_id}.tmp")
+def _read_job_summary(file_path: Path) -> dict | None:
     try:
-        with open(temp_path, 'w', encoding='utf-8') as f:
-            json.dump(state_dict, f, ensure_ascii=False, indent=2)
-        os.replace(temp_path, file_path)
-    except OSError as e:
-        # Cleanup temp file on failure
-        if temp_path.exists():
-            try:
-                temp_path.unlink()
-            except OSError:
-                pass
-        print(f"[Store] Failed to save job {job_id}: {e}")
-    except Exception as e:
-        if temp_path.exists():
-            try:
-                temp_path.unlink()
-            except OSError:
-                pass
-        print(f"[Store] Failed to save job {job_id}: {e}")
-
-def _read_job_summary(file_path: Path, status: str = None) -> dict:
-    try:
-        mtime = file_path.stat().st_mtime
-        with open(file_path, encoding='utf-8') as f:
-            data = json.load(f)
-            job_status = data.get("status", "unknown")
-
-            if status and job_status != status:
-                return None
-
-            return {
-                "id": data.get("id", file_path.stem),
-                "status": job_status,
-                "model_name": data.get("model_name"),
-                "original_skill": data.get("original_skill", "")[:100] + "...",
-                "updated_at": mtime
-            }
+        data = json.loads(file_path.read_text(encoding="utf-8"))
+        return {
+            "id": data.get("id", file_path.stem),
+            "status": data.get("status", "unknown"),
+            "model_name": data.get("model_name"),
+            "original_skill": data.get("original_skill", "")[:100] + "...",
+            "updated_at": file_path.stat().st_mtime,
+        }
     except Exception as e:
         print(f"[Store] Error loading job file {file_path}: {e}")
         return None
 
-def load_all_jobs(skip: int = 0, limit: int = 50, status: str = None) -> dict:
-    init_store()
-    jobs = []
-    for file_path in JOBS_DIR.glob('*.json'):
-        job_data = _read_job_summary(file_path, status)
-        if job_data:
-            jobs.append(job_data)
 
-    jobs.sort(key=lambda x: x["updated_at"], reverse=True)
+def load_all_jobs(skip: int = 0, limit: int = 50, status: str | None = None) -> dict:
+    """Uma página dos resumos, do mais novo ao mais antigo."""
+    summaries = [summary for path in JOBS_DIR.glob("*.json") if (summary := _read_job_summary(path))]
+    jobs = sorted(
+        (job for job in summaries if not status or job["status"] == status),
+        key=lambda job: job["updated_at"],
+        reverse=True,
+    )
+    return {"total": len(jobs), "items": jobs[skip : skip + limit], "skip": skip, "limit": limit}
 
-    total = len(jobs)
-    items = jobs[skip : skip + limit]
 
-    return {
-        "total": total,
-        "items": items,
-        "skip": skip,
-        "limit": limit
-    }
-
-def load_job(job_id: str) -> dict:
-    init_store()
-    file_path = JOBS_DIR / f"{job_id}.json"
-    if not file_path.exists():
+def load_job(job_id: str) -> dict | None:
+    path = _job_path(job_id)
+    if not path.exists():
         return None
-
     try:
-        with open(file_path, encoding='utf-8') as f:
-            return json.load(f)
+        return json.loads(path.read_text(encoding="utf-8"))
     except Exception as e:
         print(f"[Store] Error loading job {job_id}: {e}")
         return None
 
+
 def delete_job(job_id: str) -> bool:
-    init_store()
-    file_path = JOBS_DIR / f"{job_id}.json"
-    if file_path.exists():
-        try:
-            file_path.unlink()
-            return True
-        except Exception as e:
-            print(f"[Store] Error deleting job {job_id}: {e}")
-            return False
-    return False
+    path = _job_path(job_id)
+    if not path.exists():
+        return False
+    try:
+        path.unlink()
+        return True
+    except Exception as e:
+        print(f"[Store] Error deleting job {job_id}: {e}")
+        return False

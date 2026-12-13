@@ -434,8 +434,8 @@ def test_a_tela_e_a_linha_de_comando_usam_a_prova_pratica():
 
     container = MagicMock()
     parts = container.optimizer_parts.return_value = {"prova_pratica": MagicMock()}
-    with patch("src.infrastructure.container.get_container", return_value=container), \
-         patch("src.services.OptimizationService") as service, patch("src.store.save_job_state"):
+    with patch("src.routers.jobs.get_container", return_value=container), \
+         patch("src.routers.jobs.OptimizationService") as service, patch("src.store.save_job_state"):
         assert TestClient(app).post("/api/optimize", json={"skillOriginal": ORIGINAL}).status_code == 200
     service.assert_called_once_with(parts)
 

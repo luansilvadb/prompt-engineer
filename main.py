@@ -7,8 +7,8 @@ import time as time_mod
 from pathlib import Path
 
 from src.config import setup
+from src.domain.events import JobEventEmitter
 from src.infrastructure.container import get_container
-from src.infrastructure.events import JobEventEmitter
 from src.optimizer import Optimizer
 from src.store import save_optimized_skill
 
@@ -78,7 +78,7 @@ def _run_check(skill_file: Path, skill_text: str) -> None:
     try:
         setup()
         container = get_container()
-        emitter = JobEventEmitter(on_log=print, on_error=lambda msg: print(msg, file=sys.stderr))
+        emitter = JobEventEmitter(emit_log=print, emit_error=lambda msg: print(msg, file=sys.stderr))
         melhor_instrucao = _build_optimizer(skill_text, container, emitter).optimize()
         _display_diff_and_prompt(skill_text, melhor_instrucao, skill_file)
     except Exception as e:
@@ -121,7 +121,7 @@ def _run_watch(skill_file: Path, skill_text: str) -> None:
             elif "INTERROMPIDA" in msg:
                 state["status"] = "cancelled"
 
-    emitter = JobEventEmitter(on_log=update_state, on_error=update_state)
+    emitter = JobEventEmitter(emit_log=update_state, emit_error=update_state)
     result_holder: dict = {"instruction": None, "error": None}
 
     def run_optimization() -> None:

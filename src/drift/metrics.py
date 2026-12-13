@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from src.drift.exceptions import DriftMeasurementError
 from src.drift.models import DriftReport, DriftThresholds, GoldenProbe, ProbeMeasurement
-from src.evaluators.buzzwords import STYLE_BUZZWORDS_LOWER
+from src.evaluators.buzzwords import STYLE_BUZZWORDS
 
 MAX_WORKERS = 4  # acima disso, o provedor começa a recusar por limite de uso
 STYLE_SIGNAL_RATIO = 0.40
@@ -58,7 +58,7 @@ def _detect_style_drift_signal(measurements: Measured) -> bool:
     feedbacks = [sample.feedback_detalhado.lower() for _, m in measurements for sample in m.samples]
     feedbacks = [text for text in feedbacks if text]
     pompous = sum(
-        sum(word in text for word in STYLE_BUZZWORDS_LOWER) >= 2 and any(word in text for word in PRAISE)
+        sum(word in text for word in STYLE_BUZZWORDS) >= 2 and any(word in text for word in PRAISE)
         for text in feedbacks
     )
     return bool(feedbacks) and pompous / len(feedbacks) > STYLE_SIGNAL_RATIO

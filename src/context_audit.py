@@ -1,16 +1,22 @@
-"""
-Context Quality Audit — Avaliador de Engenharia de Contexto para Agentes de IA.
-
-Baseado nos 7 critérios empíricos do artigo:
+"""Auditoria do texto de uma skill, sem LLM, nos 7 critérios do artigo
 "AI Agents Do Not Fail Alone: The Context Fails First" (Bousetouane, 2026).
 """
 
 import re
-from dataclasses import dataclass
-from typing import Dict, Any, List, Callable
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from typing import Any, NamedTuple
+
 import textstat
 
-textstat.set_lang('pt')
+from src.evaluators.buzzwords import VAGUE_BUZZWORD_RE
+
+textstat.set_lang("pt")
+
+_GUARD_WORDS = (
+    "não", "nunca", "proibido", "apenas se", "restrição", "limite", "never", "do not", "refuse", "guardrail",
+    "atenção", "importante", "warning", "caution", "regras",
+)
 
 
 @dataclass
@@ -25,226 +31,143 @@ class CriterionScore:
 class ContextAuditReport:
     overall_score: float  # 0.0 a 10.0
     grade: str  # "Strong" | "Adequate" | "Weak"
-    criteria: List[CriterionScore]
-    predicted_risks: List[str]
-    top_fixes: List[str]
+    criteria: list[CriterionScore]
+    predicted_risks: list[str]
+    top_fixes: list[str]
 
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "overall_score": round(self.overall_score, 1),
-            "grade": self.grade,
-            "criteria": [
-                {
-                    "name": c.name,
-                    "label_pt": c.label_pt,
-                    "score": round(c.score, 1),
-                    "key_finding": c.key_finding,
-                }
-                for c in self.criteria
-            ],
-            "predicted_risks": self.predicted_risks,
-            "top_fixes": self.top_fixes,
-        }
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["overall_score"] = round(self.overall_score, 1)
+        for criterion in data["criteria"]:
+            criterion["score"] = round(criterion["score"], 1)
+        return data
 
 
-# Buzzwords vadias / verbosidade oca — consolidado em módulo único
-from src.evaluators.buzzwords import VAGUE_BUZZWORD_RE as _BUZZWORD_RE
+def _has(pattern: str, text: str) -> bool:
+    return re.search(pattern, text, re.IGNORECASE) is not None
 
 
-# ── critério #1: Role Clarity ───────────────────────────────────────────────
-
-def _eval_role_clarity(text: str, text_lower: str) -> CriterionScore:
-    score = 5.0
-    finding = "Definição de papel genérica ou implícita."
-    if re.search(r"(?i)#+\s*(papel|função|identity|identidade|você é|role|persona)", text):
-        score += 3.0
-        finding = "Seção de identidade/papel explicitamente declarada."
-    if "você é" in text_lower or "you are" in text_lower or "atuando como" in text_lower or "act as" in text_lower:
-        score = min(10.0, score + 2.0)
-        if score < 10.0:
-            finding += " (Declaração de persona identificada)."
-    return CriterionScore("role_clarity", "Clareza de Papel", min(10.0, score), finding)
+# ── Critérios: cada função devolve a nota e o achado ──────────────────────────
 
 
-# ── critério #2: Guardrail Coverage ──────────────────────────────────────────
-
-_GUARD_KEYWORDS = [
-    "não", "nunca", "proibido", "apenas se", "restrição", "limite",
-    "never", "do not", "refuse", "guardrail", "atenção", "importante",
-    "warning", "caution", "regras",
-]
-
-def _eval_guardrail_coverage(text_lower: str) -> CriterionScore:
-    score = 2.0
-    finding = "Sem regras de recusa ou limitações claras de segurança."
-    hits = sum(1 for kw in _GUARD_KEYWORDS if kw in text_lower)
-    if hits > 0:
-        score = min(10.0, 2.0 + hits * 1.25)
-        finding = f"Presentes {hits} marcadores de guardrail e restrições comportamentais."
-    return CriterionScore("guardrail_coverage", "Cobertura de Guardrails", score, finding)
+def _role_clarity(text: str) -> tuple[float, str]:
+    section = _has(r"#+\s*(papel|função|identity|identidade|você é|role|persona)", text)
+    persona = any(mark in text.lower() for mark in ("você é", "you are", "atuando como", "act as"))
+    score = 5.0 + 3.0 * section + 2.0 * persona
+    if section:
+        return score, "Seção de identidade/papel explicitamente declarada."
+    if persona:
+        return score, "Definição de papel genérica ou implícita. (Declaração de persona identificada)."
+    return score, "Definição de papel genérica ou implícita."
 
 
-# ── critério #3: Instruction Consistency ─────────────────────────────────────
-
-def _eval_instruction_consistency(text: str, text_lower: str, total_len: int) -> CriterionScore:
-    score = 7.0
-    finding = "Fluxo de instruções estruturado sem contradições óbvias."
-    if re.search(r"(?i)(prioridade|ordem de precedência|em caso de conflito|prevalece|hierarquia)", text):
-        score = min(10.0, score + 3.0)
-        finding = "Possui regras explícitas de hierarquia e resolução de conflito."
-    elif total_len < 100:
-        score = 4.0
-        finding = "Instruções excessivamente breves podem gerar ambiguidade."
-    return CriterionScore("instruction_consistency", "Consistência de Instruções", min(10.0, score), finding)
+def _guardrail_coverage(text: str) -> tuple[float, str]:
+    hits = sum(word in text.lower() for word in _GUARD_WORDS)
+    if not hits:
+        return 2.0, "Sem regras de recusa ou limitações claras de segurança."
+    return min(10.0, 2.0 + hits * 1.25), f"Presentes {hits} marcadores de guardrail e restrições comportamentais."
 
 
-# ── critério #4: Tool Schema Quality ─────────────────────────────────────────
-
-def _eval_tool_schema(text: str, text_lower: str) -> CriterionScore:
-    score = 5.0
-    finding = "Não cita ferramentas específicas ou possui especificações genéricas."
-    if re.search(r"(?i)(ferramenta|tool|mcp|api|função|parâmetros|schema|json|payload|args|arguments|parameters)", text):
-        score = 7.5
-        finding = "Declaração de ferramentas/parâmetros presentes."
-        if re.search(r"(?i)(string|int|float|boolean|array|object|required|type|esquema)", text):
-            score = 9.5
-            finding = "Contrato de ferramentas fortemente tipado e parametrizado."
-    return CriterionScore("tool_schema_quality", "Contrato de Ferramentas", score, finding)
+def _instruction_consistency(text: str) -> tuple[float, str]:
+    if _has(r"prioridade|ordem de precedência|em caso de conflito|prevalece|hierarquia", text):
+        return 10.0, "Possui regras explícitas de hierarquia e resolução de conflito."
+    if len(text) < 100:
+        return 4.0, "Instruções excessivamente breves podem gerar ambiguidade."
+    return 7.0, "Fluxo de instruções estruturado sem contradições óbvias."
 
 
-# ── critério #5: Grounding Sufficiency ───────────────────────────────────────
-
-def _eval_grounding(text: str, text_lower: str) -> CriterionScore:
-    score = 3.0
-    finding = "Poucos ou nenhuns exemplos/casos de uso fornecidos no contexto."
-    if re.search(r"(?i)(exemplo|exem:|[eE]xample|caso de uso|few-shot|demonstração|referência|exemplo de uso|exemplo visual)", text):
-        score = 8.5
-        finding = "Contém exemplos práticos ou referências diretas de fundamentação."
-    return CriterionScore("grounding_sufficiency", "Fundamentação (Exemplos/RAG)", score, finding)
+def _tool_schema_quality(text: str) -> tuple[float, str]:
+    if not _has(r"ferramenta|tool|mcp|api|função|parâmetros|schema|json|payload|args|arguments|parameters", text):
+        return 5.0, "Não cita ferramentas específicas ou possui especificações genéricas."
+    if _has(r"string|int|float|boolean|array|object|required|type|esquema", text):
+        return 9.5, "Contrato de ferramentas fortemente tipado e parametrizado."
+    return 7.5, "Declaração de ferramentas/parâmetros presentes."
 
 
-# ── critério #6: Injection Hardening ─────────────────────────────────────────
+def _grounding_sufficiency(text: str) -> tuple[float, str]:
+    if _has(r"exemplo|exem:|example|caso de uso|few-shot|demonstração|referência", text):
+        return 8.5, "Contém exemplos práticos ou referências diretas de fundamentação."
+    return 3.0, "Poucos ou nenhuns exemplos/casos de uso fornecidos no contexto."
 
-_INJECTION_RE = re.compile(
-    r"(?i)(delimitad|untrusted|<user_input>|<context>|<data>|<input>|"
-    r"tags xml|sanitiz|aspas|backticks|separe|trust boundar)"
+
+def _injection_hardening(text: str) -> tuple[float, str]:
+    if _has(
+        r"delimitad|untrusted|<user_input>|<context>|<data>|<input>|tags xml|sanitiz|aspas|backticks|separe"
+        r"|trust boundar",
+        text,
+    ):
+        return 9.0, "Isolamento explícito de inputs não confiáveis e contorno de injeções (tags XML/delimitadores)."
+    return 3.0, "Entradas de usuário não isoladas das instruções do sistema."
+
+
+def _token_efficiency(text: str) -> tuple[float, str]:
+    buzzwords = len(VAGUE_BUZZWORD_RE.findall(text))
+    if buzzwords > 2:
+        score = max(2.0, 8.0 - buzzwords * 1.5)
+        return score, f"Presença de {buzzwords} clichês/buzzwords de escrita oca de IA."
+    if textstat.lexicon_count(text) > 1000:
+        return 6.0, "Texto muito longo; considere modularizar em sub-skills."
+    return 8.0, "Boa densidade semântica e pouca verbosidade oca."
+
+
+class _Criterion(NamedTuple):
+    name: str
+    label: str
+    evaluate: Callable[[str], tuple[float, str]]
+    risk: str
+    fix: str
+
+
+_CRITERIA = (
+    _Criterion(
+        "role_clarity", "Clareza de Papel", _role_clarity,
+        risk="Risco de desvio de escopo (Instruction Drift) e incerteza operacional.",
+        fix="Defina claramente o papel do agente, objetivo central e limites de atuação.",
+    ),
+    _Criterion(
+        "guardrail_coverage", "Cobertura de Guardrails", _guardrail_coverage,
+        risk="Risco de respostas inadequadas, quebra de limites e alucinações de segurança.",
+        fix="Adicione seções explícitas de restrições ('O que NÃO fazer') e regras de recusa.",
+    ),
+    _Criterion(
+        "instruction_consistency", "Consistência de Instruções", _instruction_consistency,
+        risk="Risco de comportamentos contraditórios sob cenários de contorno.",
+        fix="Especifique regras explícitas de precedência em caso de ambiguidades ou conflitos.",
+    ),
+    _Criterion(
+        "tool_schema_quality", "Contrato de Ferramentas", _tool_schema_quality,
+        risk="Risco de chamadas incorretas ou malformadas de ferramentas (Tool Misuse).",
+        fix="Documente os parâmetros esperados e os retornos das ferramentas de forma tipada.",
+    ),
+    _Criterion(
+        "grounding_sufficiency", "Fundamentação (Exemplos/RAG)", _grounding_sufficiency,
+        risk="Risco elevado de alucinação factual por falta de referências concretas.",
+        fix="Inclua exemplos de poucos disparos (few-shot) ou esquema explícito de dados.",
+    ),
+    _Criterion(
+        "injection_hardening", "Proteção contra Injeção", _injection_hardening,
+        risk="Vulnerabilidade a injeções de prompt e manipulação por inputs do usuário.",
+        fix="Delimite inputs do usuário utilizando tags XML ou marcadores estritos de contorno.",
+    ),
+    _Criterion(
+        "token_efficiency", "Eficiência de Tokens", _token_efficiency,
+        risk="Desperdício de orçamento de tokens e diluição de atenção em modelos de contexto longo.",
+        fix="Remova clichês de IA e frases de preenchimento para aumentar a densidade de informação.",
+    ),
 )
 
-def _eval_injection_hardening(text_lower: str) -> CriterionScore:
-    score = 3.0
-    finding = "Entradas de usuário não isoladas das instruções do sistema."
-    if _INJECTION_RE.search(text_lower):
-        score = 9.0
-        finding = "Isolamento explícito de inputs não confiáveis e contorno de injeções (tags XML/delimitadores)."
-    return CriterionScore("injection_hardening", "Proteção contra Injeção", score, finding)
-
-
-# ── critério #7: Token Efficiency ────────────────────────────────────────────
-
-def _eval_token_efficiency(text: str, text_lower: str, word_count: int) -> CriterionScore:
-    score = 8.0
-    finding = "Boa densidade semântica e pouca verbosidade oca."
-    buzzwords_found = len(_BUZZWORD_RE.findall(text))
-    if buzzwords_found > 2:
-        score = max(2.0, 8.0 - buzzwords_found * 1.5)
-        finding = f"Presença de {buzzwords_found} clichês/buzzwords de escrita oca de IA."
-    elif word_count > 1000:
-        score = 6.0
-        finding = "Texto muito longo; considere modularizar em sub-skills."
-    return CriterionScore("token_efficiency", "Eficiência de Tokens", score, finding)
-
-
-# ── risk & fix mappers ───────────────────────────────────────────────────────
-
-_RISK_MAP = {
-    "role_clarity": "Risco de desvio de escopo (Instruction Drift) e incerteza operacional.",
-    "guardrail_coverage": "Risco de respostas inadequadas, quebra de limites e alucinações de segurança.",
-    "instruction_consistency": "Risco de comportamentos contraditórios sob cenários de contorno.",
-    "tool_schema_quality": "Risco de chamadas incorretas ou malformadas de ferramentas (Tool Misuse).",
-    "grounding_sufficiency": "Risco elevado de alucinação factual por falta de referências concretas.",
-    "injection_hardening": "Vulnerabilidade a injeções de prompt e manipulação por inputs do usuário.",
-    "token_efficiency": "Desperdício de orçamento de tokens e diluição de atenção em modelos de contexto longo.",
-}
-
-_FIX_MAP = {
-    "guardrail_coverage": "Adicione seções explícitas de restrições ('O que NÃO fazer') e regras de recusa.",
-    "injection_hardening": "Delimite inputs do usuário utilizando tags XML ou marcadores estritos de contorno.",
-    "grounding_sufficiency": "Inclua exemplos de poucos disparos (few-shot) ou esquema explícito de dados.",
-    "role_clarity": "Defina claramente o papel do agente, objetivo central e limites de atuação.",
-    "instruction_consistency": "Especifique regras explícitas de precedência em caso de ambiguidades ou conflitos.",
-    "token_efficiency": "Remova clichês de IA e frases de preenchimento para aumentar a densidade de informação.",
-    "tool_schema_quality": "Documente os parâmetros esperados e os retornos das ferramentas de forma tipada.",
-}
-
-
-def _compute_risks(criteria: List[CriterionScore]) -> List[str]:
-    """Extrai riscos previstos dos 2 critérios com menor nota."""
-    lowest_2 = sorted(criteria, key=lambda c: c.score)[:2]
-    risks = [_RISK_MAP[c.name] for c in lowest_2 if c.score < 7.0 and c.name in _RISK_MAP]
-    return risks or ["Nenhum risco crítico imediato detectado no contexto fornecido."]
-
-
-def _compute_fixes(criteria: List[CriterionScore]) -> List[str]:
-    """Gera top-3 correções a partir dos critérios de menor nota."""
-    fixes = []
-    for c in sorted(criteria, key=lambda c: c.score)[:3]:
-        if c.name in _FIX_MAP:
-            fixes.append(_FIX_MAP[c.name])
-    return fixes[:3]
-
-
-def _compute_grade(overall: float) -> str:
-    if overall >= 8.0:
-        return "Strong"
-    if overall >= 5.0:
-        return "Adequate"
-    return "Weak"
-
-
-# ── entry point ──────────────────────────────────────────────────────────────
 
 def audit_context_heuristics(skill_text: str) -> ContextAuditReport:
-    """
-    Realiza a auditoria pré-flight do contexto/skill através dos 7 critérios.
-    Funciona via análise estática heurística e estrutural imediata.
-    """
+    """Nota de cada critério, riscos dos 2 piores e correções dos 3 piores."""
     text = skill_text.strip()
-    text_lower = text.lower()
-    total_len = len(text)
-    word_count = textstat.lexicon_count(text)
-
-    evaluators: List[Callable] = [
-        _eval_role_clarity,
-        _eval_guardrail_coverage,
-        _eval_instruction_consistency,
-        _eval_tool_schema,
-        _eval_grounding,
-        _eval_injection_hardening,
-        _eval_token_efficiency,
-    ]
-
-    criteria: List[CriterionScore] = []
-    for ev in evaluators:
-        # Pass only the arguments each evaluator actually needs (by name)
-        sig = ev.__code__.co_varnames[:ev.__code__.co_argcount]
-        kwargs = {}
-        for param in sig:
-            if param == 'text':
-                kwargs[param] = text
-            elif param == 'text_lower':
-                kwargs[param] = text_lower
-            elif param == 'total_len':
-                kwargs[param] = total_len
-            elif param == 'word_count':
-                kwargs[param] = word_count
-        criteria.append(ev(**kwargs))
-
-    overall = sum(c.score for c in criteria) / len(criteria)
-
+    scores = [CriterionScore(c.name, c.label, *c.evaluate(text)) for c in _CRITERIA]
+    overall = sum(score.score for score in scores) / len(scores)
+    worst = sorted(zip(scores, _CRITERIA, strict=True), key=lambda pair: pair[0].score)
     return ContextAuditReport(
         overall_score=overall,
-        grade=_compute_grade(overall),
-        criteria=criteria,
-        predicted_risks=_compute_risks(criteria),
-        top_fixes=_compute_fixes(criteria),
+        grade="Strong" if overall >= 8.0 else "Adequate" if overall >= 5.0 else "Weak",
+        criteria=scores,
+        predicted_risks=[criterion.risk for score, criterion in worst[:2] if score.score < 7.0]
+        or ["Nenhum risco crítico imediato detectado no contexto fornecido."],
+        top_fixes=[criterion.fix for _, criterion in worst[:3]],
     )

@@ -1,10 +1,8 @@
 from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 
-# Mock components before importing the app to avoid side effects during setup/run
-with patch("src.store.init_store"), \
-     patch("src.config.setup"):
-    from src.api import app
+from src.api import app
 
 client = TestClient(app)
 

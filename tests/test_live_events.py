@@ -1,28 +1,27 @@
-import pytest
 import asyncio
 import json
+
+import pytest
+
+from src.routers.jobs import _final_events, _format_event, _live_event_generator
 from src.state import JobState
-from src.routers.jobs import _live_event_generator, _format_event, _format_result_event
+
 
 def test_format_event():
     assert _format_event({'type': 'log', 'data': {'text': 'log1'}}) == {'data': '{"text": "log1"}'}
     assert _format_event({'type': 'node', 'data': {'id': '1'}}) == {'event': 'node', 'data': '{"id": "1"}'}
-    assert _format_event({'type': 'other'}) == {}
 
-def test_format_result_event():
-    job = JobState()
-    job.status = 'completed'
-    job.original_skill = 'skill'
-    job.result = 'result'
-    job.mcts_nodes = []
-    res = _format_result_event(job)
-    assert res['event'] == 'result'
-    assert json.loads(res['data']) == {
+def test_final_events():
+    result, end = _final_events('completed', 'skill', 'result', [])
+    assert result['event'] == 'result'
+    assert json.loads(result['data']) == {
         'status': 'completed',
         'original': 'skill',
         'optimized': 'result',
         'nodes': []
     }
+    assert end == {'event': 'end', 'data': 'completed'}
+    assert _final_events('error', 'skill', None, []) == [{'event': 'end', 'data': 'error'}]
 
 @pytest.mark.asyncio
 async def test_live_event_generator_happy_path():

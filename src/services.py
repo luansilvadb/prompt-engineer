@@ -6,7 +6,7 @@ import time
 import dspy
 
 from src.config import setup
-from src.infrastructure.events import JobEventEmitter
+from src.domain.events import JobEventEmitter
 from src.optimizer import Optimizer
 from src.state import JobState, get_job
 from src.store import save_job_state, save_optimized_skill
@@ -14,14 +14,11 @@ from src.teleprompter import compilar_avaliador
 
 logger = logging.getLogger(__name__)
 
-HEARTBEAT_S = 30.0
-
 
 def _create_emitter(job_id: str, job: JobState, loop) -> JobEventEmitter:
     """Leva os eventos da otimização à fila da tela e ao arquivo do job."""
 
     def send(kind: str, data: dict) -> None:
-        job.last_activity_time = time.time()
         asyncio.run_coroutine_threadsafe(job.events_queue.put({"type": kind, "data": data}), loop)
 
     def on_log(text: str) -> None:
@@ -39,10 +36,10 @@ def _create_emitter(job_id: str, job: JobState, loop) -> JobEventEmitter:
         save_job_state(job_id, job)
 
     return JobEventEmitter(
-        on_log=on_log,
-        on_error=on_log,
-        on_node=on_node,
-        on_cost=lambda cost: send("cost", cost),
+        emit_log=on_log,
+        emit_error=on_log,
+        emit_node=on_node,
+        emit_cost=lambda cost: send("cost", cost),
         is_cancelled=lambda: job.status == "cancelled",
     )
 
@@ -52,14 +49,6 @@ def _run_bg_compiler() -> None:
         compilar_avaliador()
     except Exception as e:
         print(f"[!] Erro ao rodar compilação em background: {e}")
-
-
-def _job_heartbeat(job: JobState, stop: threading.Event) -> None:
-    """Marca o job como ativo durante chamadas longas ao modelo, que não geram eventos.
-
-    Sem isso, o detector de órfãos do SSE encerraria jobs legítimos."""
-    while not stop.wait(HEARTBEAT_S):
-        job.last_activity_time = time.time()
 
 
 class OptimizationService:
@@ -75,8 +64,6 @@ class OptimizationService:
 
         start = time.time()
         emitter = _create_emitter(job_id, job, loop)
-        finished = threading.Event()
-        threading.Thread(target=_job_heartbeat, args=(job, finished), daemon=True).start()
         try:
             emitter.emit_log("[*] Configurando o provedor e modelo de IA...")
             lm = setup(
@@ -102,8 +89,6 @@ class OptimizationService:
                     "Job {} falhou | duração={:.1f}s | model={} | erro={}",
                     job_id, time.time() - start, job.model_name, e,
                 )
-        finally:
-            finished.set()
 
     def _finish(self, job_id: str, job: JobState, best: str, emitter: JobEventEmitter, elapsed: float) -> None:
         """Guarda o resultado. De um job cancelado, só fica a versão que mudou; de um deletado, nada."""
