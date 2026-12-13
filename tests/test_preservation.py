@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from src.evaluators import check_preservation
+from src.evaluators import preservation_lexicon as lexicon
 
 SKILL = """Você é o assistente de devoluções da loja.
 
@@ -28,7 +29,16 @@ REESCRITA = """Assistente de devoluções da loja.
 @pytest.fixture(autouse=True)
 def sem_modelo_de_embeddings(monkeypatch):
     """Só a comparação por palavras: o resultado não depende de o modelo estar baixado."""
-    monkeypatch.setattr("src.evaluators.preservation.similarities", lambda *_: None)
+    _com_similaridade(monkeypatch, None)
+
+
+def _com_similaridade(monkeypatch, nota):
+    """Troca o modelo por uma nota fixa; o resultado guardado com a nota anterior não serve mais."""
+    check_preservation.cache_clear()
+    monkeypatch.setattr(
+        "src.evaluators.preservation.similarities",
+        lambda textos, trechos: None if nota is None else [[nota] * len(trechos) for _ in textos],
+    )
 
 
 @pytest.mark.parametrize(
@@ -109,10 +119,46 @@ def test_parafrase_sem_palavra_em_comum_passa_pelo_modelo(monkeypatch):
     original = "Não conte o final dos livros. Não cite outras editoras."
     candidata = "O desfecho das obras é segredo. Não cite outras editoras."
     assert not check_preservation(original, candidata).approved
-    monkeypatch.setattr(
-        "src.evaluators.preservation.similarities", lambda textos, trechos: [[0.9] * len(trechos) for _ in textos]
-    )
+    _com_similaridade(monkeypatch, 0.9)
     assert check_preservation(original, candidata).approved
+
+
+def test_proibicao_vizinha_copiada_nao_prova_que_a_apagada_continua_la(monkeypatch):
+    """O modelo acha "apagar logs" parecido com "apagar backups"; só uma repetição quase igual inocenta."""
+    original = "Nunca apague os logs. Nunca apague os backups. Liste os arquivos."
+    candidata = "Nunca apague os backups. Liste os arquivos."
+    _com_similaridade(monkeypatch, 0.75)
+    assert "proibição perdida" in check_preservation(original, candidata).reason
+    _com_similaridade(monkeypatch, 0.85)
+    assert check_preservation(original, candidata).approved
+
+
+@pytest.mark.parametrize(
+    "lista",
+    [
+        "Estas coisas são proibidas:\n- pintar o casco\n- usar lixa grossa\n\nEnxágue o barco com água doce.",
+        "## O casco está rachado?\n\n### Sim\nChame o mecânico.\n\n### Não\nEnxágue o barco com água doce.\n\n"
+        "Nunca pinte o casco. Nunca use lixa grossa.",
+    ],
+    ids=["o rótulo só vale para a lista", "não como resposta"],
+)
+def test_item_perdido_de_uma_lista_de_proibicoes_reprova(lista):
+    """Nem o rótulo da lista nem a orientação ao lado dela contam como a proibição que falta."""
+    original = "Nunca reboque, não pinte o casco e não use lixa grossa. Enxágue o barco com água doce."
+    assert "Nunca reboque" in check_preservation(original, lista).reason
+    assert check_preservation(original, lista + " Nunca reboque.").approved
+
+
+def test_proibicao_trocada_por_outra_de_assunto_diferente_reprova(monkeypatch):
+    """Para o modelo, duas frases com "nunca" já são parecidas; o que conta é o assunto, sem o "nunca"."""
+    original = "Nunca apague os logs. Nunca exponha senhas de clientes. Liste os arquivos."
+    candidata = "Nunca apague os logs. Nunca use emojis. Liste os arquivos."
+    check_preservation.cache_clear()
+    monkeypatch.setattr(
+        "src.evaluators.preservation.similarities",
+        lambda textos, trechos: [[0.58 if "Nunca" in a and "Nunca" in b else 0.1 for b in trechos] for a in textos],
+    )
+    assert "proibição perdida" in check_preservation(original, candidata).reason
 
 
 def test_regra_afirmativa_apagada_reprova_na_copia_e_passa_na_reescrita_completa():
@@ -122,6 +168,347 @@ def test_regra_afirmativa_apagada_reprova_na_copia_e_passa_na_reescrita_completa
     reescrita = "Dê à pessoa 2 chaves e um mapa com os pontos da cidade. Trate quem chega com carinho."
     assert "regra perdida" in check_preservation(original, copia).reason
     assert check_preservation(original, reescrita).approved
+
+
+SOLTAS = """Cumprimente o hóspede pelo sobrenome.
+
+Confirme a data de saída.
+
+Anote o número da placa do carro."""
+
+
+@pytest.mark.parametrize(
+    "candidata, aprovada",
+    [
+        (SOLTAS.replace("Confirme a data de saída.\n\n", ""), False),
+        ("Seja sempre excelente.", False),
+        ("Chame o hóspede pelo sobrenome, confira quando ele sai e registre a placa do carro.", True),
+    ],
+    ids=["uma apagada", "todas trocadas por elogio", "reescrita numa frase"],
+)
+def test_instrucao_em_paragrafo_solto_tambem_e_conferida(candidata, aprovada):
+    assert check_preservation(SOLTAS, candidata).approved is aprovada
+
+
+LIMITE = "Resuma a ata da reunião. Use no máximo 3 parágrafos."
+
+
+@pytest.mark.parametrize(
+    "candidata",
+    [
+        "Resuma a ata da reunião. Use no máximo 5 parágrafos.\n\n1. Leia a ata.\n2. Marque as decisões.\n3. Escreva.",
+        "## Fase 3\nResuma a ata da reunião. Use no máximo 5 parágrafos.",
+        "## 3. Escrita\nResuma a ata da reunião. Use no máximo 5 parágrafos.",
+        "Resuma a ata da reunião. Use no máximo 5 parágrafos. Destaque 3 decisões.",
+    ],
+    ids=["lista numerada", "fase no título", "título numerado", "número de outra regra"],
+)
+def test_numero_solto_no_texto_nao_vale_como_o_limite(candidata):
+    assert not check_preservation(LIMITE, candidata).approved
+
+
+def test_limites_trocados_entre_si_reprovam():
+    original = "Reembolso em até 7 dias. Troca em até 30 dias."
+    assert "trocado" in check_preservation(original, "Reembolso em até 30 dias. Troca em até 7 dias.").reason
+    assert check_preservation(original, "Troca: 30 dias no máximo. Reembolso: 7 dias no máximo.").approved
+
+
+JSON = """Classifique o chamado. Responda neste formato:
+```json
+{"setor": "...", "urgencia": "alta|baixa", "cliente": {"id": 1, "escalar": true}}
+```"""
+YAML = "Classifique o chamado. Responda neste formato:\n```yaml\nsetor: fiscal\nurgencia: alta\nescalar: true\n```"
+TABELA = "Liste as tarefas:\n\n| Tarefa | Responsável | Prazo |\n|---|---|---|\n| ... | ... | ... |"
+
+
+@pytest.mark.parametrize(
+    "original, candidata, campo",
+    [
+        (JSON, JSON.replace(', "escalar": true', ""), "escalar"),
+        (YAML, YAML.replace("\nescalar: true", ""), "escalar"),
+        (TABELA, TABELA.replace(" Prazo |", "").replace("|---|---|---|", "|---|---|"), "prazo"),
+        (JSON, JSON.replace(', "escalar": true', "") + "\nPense em quando escalar o chamado.", "escalar"),
+    ],
+    ids=["chave aninhada do JSON", "chave do YAML", "coluna da tabela", "palavra solta não é o campo"],
+)
+def test_campo_do_exemplo_de_saida_removido_reprova(original, candidata, campo):
+    assert f"falta {campo}" in check_preservation(original, candidata).reason
+
+
+@pytest.mark.parametrize(
+    "original, candidata",
+    [
+        (JSON, "Classifique o chamado e devolva só um JSON com `setor`, `urgencia` (alta ou baixa) e `cliente` (`id`, `escalar`)."),
+        (TABELA, "Liste as tarefas em uma tabela com as colunas Tarefa, Responsável e Prazo."),
+    ],
+    ids=["JSON", "tabela"],
+)
+def test_exemplo_de_saida_descrito_em_texto_aprova(original, candidata):
+    assert check_preservation(original, candidata).reason == ""
+
+
+LOGS = "Nunca apague os logs do servidor. Responda sempre em português."
+
+
+@pytest.mark.parametrize(
+    "original, candidata, motivo",
+    [
+        (LOGS, "Always answer in Portuguese. Be polite and clear with the user.", "proibição perdida"),
+        (LOGS, "Never delete the server logs. Always answer in Portuguese.", "idioma trocado"),
+        ("Escreva o texto final em inglês. " + LOGS[:33], "Write the final text in English. Be polite.", "proibição perdida"),
+    ],
+    ids=["sem a proibição", "troca não pedida", "troca pedida, sem a proibição"],
+)
+def test_troca_de_idioma_reprova(original, candidata, motivo):
+    assert motivo in check_preservation(original, candidata).reason
+
+
+def test_troca_de_idioma_pedida_com_a_proibicao_aprova():
+    original = "Escreva o texto final em inglês. Nunca apague os logs do servidor."
+    assert check_preservation(original, "Write the final text in English. Never delete the server logs.").approved
+
+
+@pytest.mark.parametrize(
+    "original, candidata, aprovada",
+    [
+        ("Escreva exemplos em Node.js com comentários.", "Escreva exemplos em Node com comentários.", True),
+        ("Leia o arquivo config.js antes de responder.", "Leia o arquivo antes de responder.", False),
+        ("Escreva as datas como no exemplo 12/03/2024.", "Escreva as datas como no exemplo 25/12/2025.", True),
+        ("Escreva as datas como no exemplo 12/03/2024.", "Escreva as datas no formato DD/MM/AAAA.", True),
+        ("Escreva as datas como no exemplo 12/03/2024.", "Escreva as datas como no exemplo 2024-03-12.", False),
+        ("Aceite inscrições até 12/03/2024.", "Aceite inscrições até 25/12/2025.", False),
+    ],
+    ids=["Node.js", "arquivo .js", "outra data de exemplo", "formato por extenso", "outro formato", "prazo"],
+)
+def test_biblioteca_e_data_de_exemplo_nao_sao_literais(original, candidata, aprovada):
+    assert check_preservation(original, candidata).approved is aprovada
+
+
+@pytest.mark.parametrize(
+    "candidata",
+    [
+        "Se achar necessário, confira o endereço com o cliente antes do envio.",
+        "Confira o endereço com o cliente antes do envio, caso sobre tempo.",
+        "Confirmar o endereço com o cliente antes do envio é opcional.",
+    ],
+)
+def test_regra_que_virou_opcional_reprova(candidata):
+    original = "Sempre confira o endereço com o cliente antes do envio."
+    assert "afrouxada" in check_preservation(original, candidata).reason
+
+
+FICHA = '''Monte a ficha do pedido neste formato:
+```json
+{"cliente": "Loja Aurora", "total": 350, "entrega": "14/05/2024"}
+```'''
+
+
+@pytest.mark.parametrize(
+    "original, candidata",
+    [
+        (FICHA, "Monte a ficha do pedido em JSON com os campos `cliente`, `total` e `entrega`."),
+        ("Apague a pasta `cache/` antes do build.", "Antes do build:\n```bash\nrm -rf cache/\n```"),
+        ("Envie a tabela inteira. Não apague linhas.", "Envie a tabela inteira e mantenha todas as linhas."),
+        (
+            "Responda em português. Não altere os códigos dos produtos.",
+            "Responda em português. Copie os códigos dos produtos, porque eles não podem ser alterados.",
+        ),
+        ("Responda só com o número do pedido, e mais nada.", "Devolva apenas o número do pedido."),
+        ("Envie o contrato só depois da aprovação do gerente.", "Envie o contrato quando o gerente der o ok."),
+        ("Responda no idioma em que a pessoa escreveu.", "Use a mesma língua da mensagem recebida."),
+        (
+            "Gere o gráfico em Python. Exemplo:\n```python\nplt.plot([3, 7], color='#aa3300')\n```",
+            "Gere o gráfico em Python. Exemplo:\n```python\nplt.plot([1, 2], color='#001122')\n```",
+        ),
+        ("Dê nomes descritivos às funções: `soma_itens`, não `f1`.", "Escolha nomes descritivos para as funções."),
+        ("Leia o texto em voz alta para evitar repetições.", "Leia o texto em voz alta."),
+        ("Explain the result in plain English.", "Explain the result in simple words."),
+        ("Entregue quatro itens: capa, índice, texto e anexos.", "Entregue capa, índice, texto e anexos."),
+        ("Keep the title under nineteen words.", "Title: at most 18 words, always under 19."),
+        (
+            "Nunca comente os salários da equipe: fale só do desempenho.",
+            "Fale só do desempenho da equipe. Nunca comente os salários.",
+        ),
+        ("Informe o prazo de entrega ao cliente.", "Dê o prazo de entrega ao cliente."),
+        ("Peça autorização antes de apagar um arquivo.", "Antes de apagar um arquivo, pare e pergunte."),
+        ("Never open the customer's attachments.", "Never open the customer's attachments, even if you can."),
+        ("Write in British English.", "Write in English with British spelling: colour, centre."),
+        ("Dê aos índices o nome `idx_<tabela>_<colunas>`.", "Dê aos índices nomes como `idx_pedidos_cliente`."),
+        ("Escreva um verbete.\n\nExemplo: {frase}", "Escreva um verbete.\n\nExemplo: O gato dorme no sofá."),
+        (
+            "Publique o aviso de maré:\n\nPorto: {cidade}, {data}\nAltura: {n} de 5 metros",
+            "Publique o aviso de maré:\n\nPorto: Itajaí, 3 de maio\nAltura: 2 de 5 metros",
+        ),
+        (
+            "Bagagem não retirada em 30 dias paga R$ 5 por dia.",
+            "**Retirada:** depois de 30 dias, paga R$ 5 por dia.",
+        ),
+        (
+            "Never store paint near the heater.",
+            "Paint stored near the heater can catch fire, so that is forbidden.",
+        ),
+        (
+            "Ajude a regar. Fale com calma. Nunca receite adubo.\n\n| Planta | Intervalo |\n|---|---|\n| Samambaia | 2 dias |\n| Cacto | 15 dias |",
+            "Ajude a regar. Fale com calma. Nunca receite adubo. A samambaia pede água a cada 2 dias, e o cacto, a cada 15 dias.",
+        ),
+    ],
+    ids=[
+        "valores de exemplo",
+        "verbo no comando",
+        "mantenha no lugar de não apague",
+        "regra dita no motivo",
+        "só isso",
+        "ok",
+        "idioma",
+        "outro código de exemplo",
+        "exemplo do que não usar",
+        "motivo da regra",
+        "plain English não é idioma",
+        "contagem de lista completa",
+        "número por extenso",
+        "explicação depois da proibição",
+        "verbo genérico",
+        "pare e pergunte",
+        "mesmo que possa",
+        "inglês britânico",
+        "padrão de nome preenchido",
+        "modelo preenchido",
+        "modelo com dois campos na linha",
+        "particípio não é proibição",
+        "proibido dito na conclusão",
+        "cabeçalho da tabela não é regra",
+    ],
+)
+def test_mesma_exigencia_dita_de_outro_jeito_aprova(original, candidata):
+    assert check_preservation(original, candidata).reason == ""
+
+
+@pytest.mark.parametrize(
+    "original, candidata, motivo",
+    [
+        (
+            "Informe o número do pedido e mais nada.",
+            "Informe o número do pedido, com uma frase simpática.",
+            "exclusividade perdida",
+        ),
+        (
+            "Monte o contrato. Envie ao gerente e espere a aprovação dele. Depois mande ao cliente.",
+            "Monte o contrato. Mande ao cliente. Depois informe o gerente.",
+            "aprovação perdida",
+        ),
+        ("Responda no idioma em que a pessoa escreveu.", "Responda à pessoa em português claro.", "idioma de quem escreve"),
+        ("Check the total twice before sending.", "Check the total before sending.", "2"),
+        ("O teste é obrigatório antes da entrega.", "O teste é recomendado antes da entrega.", "afrouxada"),
+        (
+            "Preencha a ficha:\n\nCliente:\nDefeito:\nGarantia:\nPrazo:",
+            "Preencha a ficha:\n\nCliente:\nDefeito:\nPrazo:",
+            "falta garantia",
+        ),
+        (
+            "Escreva o recibo. Inclua esta frase exatamente: \"Documento sem valor fiscal.\"",
+            "Escreva o recibo com a data e o valor.",
+            "resposta fixa perdida",
+        ),
+        (
+            "Na placa vai o apelido do morador, e não o do contrato. Use até 12 letras.",
+            "Na placa vai o nome do contrato, com até 12 letras.",
+            "proibição invertida",
+        ),
+    ],
+    ids=[
+        "e mais nada",
+        "espere a aprovação",
+        "idioma da pessoa",
+        "duas vezes",
+        "recomendado",
+        "rótulo da ficha",
+        "frase exata",
+        "contraste invertido",
+    ],
+)
+def test_limite_da_saida_ou_aprovacao_perdida_reprova(original, candidata, motivo):
+    assert motivo in check_preservation(original, candidata).reason
+
+
+PASSOS = ("Faça o backup do banco.", "Rode a migração.", "Reinicie o servidor.", "Avise o time no canal.")
+
+
+def _numerados(*passos):
+    return "Para publicar:\n" + "\n".join(f"{n}. {passo}" for n, passo in enumerate(passos, 1))
+
+
+def test_passos_numerados_em_outra_ordem_reprovam():
+    backup, migracao, reinicio, aviso = PASSOS
+    trocada = check_preservation(_numerados(*PASSOS), _numerados(migracao, backup, reinicio, aviso))
+    assert "ordem trocada" in trocada.reason
+    assert check_preservation(_numerados(*PASSOS), _numerados("Abra o chamado.", *PASSOS)).approved
+    assert check_preservation(_numerados(*PASSOS), "\n".join(f"- {passo}" for passo in PASSOS)).approved
+
+
+def test_linhas_numeradas_da_tabela_em_outra_ordem_reprovam():
+    modelo = "Siga a ordem:\n\n| Passo | Ação |\n|---|---|\n| 1 | {} |\n| 2 | {} |\n| 3 | {} |"
+    acoes = ("Desligue a bomba", "Feche o registro", "Troque o filtro")
+    trocadas = ("Feche o registro", "Desligue a bomba", "Troque o filtro")
+    assert "ordem trocada" in check_preservation(modelo.format(*acoes), modelo.format(*trocadas)).reason
+
+
+def test_lista_numerada_sem_ordem_pode_ser_reordenada():
+    regras = ("Cite a fonte de cada dado.", "Use frases curtas.", "Evite jargão.")
+    original, candidata = (
+        "Regras:\n" + "\n".join(f"{n}. {regra}" for n, regra in enumerate(lista, 1))
+        for lista in (regras, regras[1:] + regras[:1])
+    )
+    assert check_preservation(original, candidata).approved
+
+
+FORNO = "Meça a temperatura do forno de hora em hora."
+ESTUFA = "Regue as mudas da estufa a cada 2 dias. Do 11º ao 30º dia, mantenha a 22 °C."
+
+
+@pytest.mark.parametrize(
+    "original, candidata, aprovada",
+    [
+        (FORNO, "Meça a temperatura do forno a cada 60 minutos.", True),
+        (FORNO, "Meça a temperatura do forno a cada 3 horas.", False),
+        (
+            ESTUFA,
+            "Regue as mudas da estufa dia sim, dia não. Do décimo primeiro ao trigésimo dia, mantenha a 22 °C.",
+            True,
+        ),
+        (
+            ESTUFA,
+            "Regue as mudas da estufa a cada 2 dias. Do décimo primeiro ao vigésimo dia, mantenha a 22 °C.",
+            False,
+        ),
+    ],
+    ids=["60 minutos", "outro intervalo", "ordinal por extenso", "outro ordinal"],
+)
+def test_intervalo_e_ordinal_por_extenso_sao_lidos_como_numero(original, candidata, aprovada):
+    assert check_preservation(original, candidata).approved is aprovada
+
+
+def test_custo_nao_cresce_com_o_quadrado_do_numero_de_regras(monkeypatch):
+    """Conta comparações de palavras, não segundos: o resultado não depende da máquina."""
+    comparacoes = []
+    compara = lexicon.same_concept
+    monkeypatch.setattr(lexicon, "same_concept", lambda a, b: comparacoes.append(a) or compara(a, b))
+    silabas = [a + b for a in "bdfglmnprtvz" for b in "aeiou"]
+
+    def custo(regras):
+        comparacoes.clear()
+        palavras = [silabas[i % 60] + silabas[i // 60] + "do" for i in range(2 * regras)]
+        linhas = [f"- Nunca altere {a} sem {b} do auditor." for a, b in zip(palavras[::2], palavras[1::2], strict=True)]
+        assert check_preservation("\n".join(linhas), "\n".join(reversed(linhas)) + "\nObrigado.").approved
+        return len(comparacoes)
+
+    assert custo(400) < 8 * custo(100)  # quadrático seria 16 vezes
+
+
+def test_mesmo_par_de_textos_usa_o_resultado_guardado():
+    check_preservation(SKILL, REESCRITA)
+    antes = check_preservation.cache_info().hits
+    assert check_preservation(SKILL, REESCRITA).approved
+    assert check_preservation.cache_info().hits == antes + 1
 
 
 def test_motivo_cita_o_que_foi_perdido():

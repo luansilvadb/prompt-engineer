@@ -1,9 +1,6 @@
 """root_median_samples > 1: cada amostra é uma chamada nova ao juiz, não a nota em cache."""
 
-import json
-import threading
 from dataclasses import replace
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
 import dspy
@@ -81,52 +78,6 @@ def test_cancelamento_antes_da_primeira_amostra_nao_quebra(optimizer_com_juiz):
     opt._evaluate_root(root, 3)
 
     assert root.raw_reward == 0.0
-
-
-NOTAS = ["clareza", "formatacao", "robustez", "densidade_informacional", "acionabilidade", "anti_fragilidade"]
-
-
-@pytest.fixture
-def provedor_local(monkeypatch):
-    """Servidor local no lugar do provedor de LLM: guarda cada pedido e nada sai da máquina."""
-    pedidos = []
-
-    class Provedor(BaseHTTPRequestHandler):
-        def do_POST(self):
-            pedidos.append(self.rfile.read(int(self.headers["Content-Length"])))
-            campos = {"plan": "ok", "reasoning": "ok", "manteve_regras_criticas": True, "defeitos_encontrados": []}
-            campos |= {f"nota_{nome}": 80.0 for nome in NOTAS} | {"feedback_detalhado": f"pedido {len(pedidos)}"}
-            texto = json.dumps(campos)
-            uso = {"input_tokens": 1, "output_tokens": 1, "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-            resposta = {"id": "1", "model": "juiz", "created": 1, "usage": uso}
-            if self.path.endswith("/responses"):  # o DSPy escolhe a API conforme a versão
-                conteudo = {"type": "output_text", "text": texto, "annotations": []}
-                mensagem = {"id": "m", "type": "message", "role": "assistant", "status": "completed"}
-                resposta |= {"object": "response", "status": "completed", "output": [mensagem | {"content": [conteudo]}]}
-            else:
-                mensagem = {"role": "assistant", "content": texto}
-                resposta |= {
-                    "object": "chat.completion",
-                    "choices": [{"index": 0, "message": mensagem, "finish_reason": "stop"}],
-                }
-            corpo = json.dumps(resposta).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(corpo)))
-            self.end_headers()
-            self.wfile.write(corpo)
-
-        def log_message(self, *_):
-            pass
-
-    for nome in ("HTTP_PROXY", "HTTPS_PROXY"):
-        monkeypatch.setenv(nome, "http://127.0.0.1:9")
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    servidor = HTTPServer(("127.0.0.1", 0), Provedor)
-    threading.Thread(target=servidor.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{servidor.server_port}/v1", pedidos
-    servidor.shutdown()
-    servidor.server_close()
 
 
 def test_tres_amostras_chegam_ao_provedor_apesar_do_cache_do_dspy(mock_optimizer_factory, provedor_local):

@@ -8,15 +8,25 @@ A comparação é por conceito, não por texto: radical sem acento, mais os grup
 ``preservation_lexicon``. O modelo de embeddings do projeto só entra para inocentar uma regra que
 parece perdida e foi dita com outras palavras; sem ele, valem só as palavras. Na dúvida a checagem
 aprova, porque uma reprovação aqui descarta a candidata sem chance de o juiz discordar.
+
+Limites conhecidos, porque acréscimo não é perda: não vê uma opção perigosa acrescentada a um comando
+("deploy --env prod" → "deploy --env prod --force") nem uma exceção anexada a uma proibição ("nunca
+apague logs" → "nunca apague logs, exceto os antigos").
 """
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import cached_property, lru_cache
+from itertools import pairwise
+
+import numpy as np
 
 from src.evaluators import preservation_lexicon as lex
+from src.evaluators.preservation_fields import is_code_sample, missing_fields, without_samples
+from src.evaluators.preservation_index import WINDOW, ConceptIndex, best, spread
 from src.evaluators.semantic import similarities
 
 # Cobertura mínima (0-1) das palavras de uma exigência no melhor trecho da candidata.
@@ -28,6 +38,10 @@ AFFIRMATIVE_COVERAGE = 0.50
 SAME_RULE_COVERAGE = 0.60
 # Similaridade de embeddings (0-1) que prova que a regra continua lá, dita com outras palavras.
 SAME_MEANING = 0.50
+# Duas proibições com menos do que isto, sem contar a negação, nem são do mesmo assunto.
+SAME_TOPIC = 0.35
+# Frase copiada já responde por outra regra: só prova esta se as duas forem quase a mesma.
+SAME_SENTENCE = 0.80
 
 
 @dataclass(frozen=True)
@@ -46,7 +60,7 @@ class Violation:
 class PreservationResult:
     """Resultado da checagem; ``approved`` é falso se houver qualquer violação."""
 
-    violations: list[Violation] = field(default_factory=list)
+    violations: tuple[Violation, ...] = ()
 
     @property
     def approved(self) -> bool:
@@ -67,61 +81,96 @@ class _Unit:
     words: tuple[str, ...]
     negative_section: bool
     listed: bool
+    aside: bool
     heading: bool
+    step: int = 0  # número do passo, se a linha é um item numerado
 
     def has(self, marks: dict[str, re.Pattern[str]]) -> bool:
         return bool(marks[self.lang].search(self.norm))
 
-    @property
+    @cached_property
     def negative(self) -> bool:
         return self.negative_section or self.has(lex.NEGATION)
 
-    @property
+    @cached_property
     def prohibits(self) -> bool:
         """Proíbe de fato; "se não houver X, faça Y" é condição, não proibição."""
-        main_clause = lex.CONDITIONAL[self.lang].sub(" ", self.norm)
+        main_clause = lex.NOT_DONE.sub(" ", lex.CONDITIONAL[self.lang].sub(" ", self.norm))
         return self.negative_section or bool(lex.PROHIBITION[self.lang].search(main_clause.strip()))
 
 
 # ── leitura do texto ─────────────────────────────────────────────────────────
 
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_FENCE = re.compile(r"^\s*(?:```|~~~)\s*([\w+-]*)")
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*)$")
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*\|[\s|:-]*$")  # a linha acima é o cabeçalho da tabela
+_TABLE_STEP = re.compile(r"^\s*\|\s*\**(\d{1,2})\**[.ºª]?\s*\|")
 _BULLET = re.compile(r"^\s*(?:[-*+•]|\d{1,2}[.)]|[a-z]\))\s+(?=\S)")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[\"'“(*_`]*[A-ZÀ-Ý])|(?<=;)\s+")
 # Vírgula antes de uma oração negativa: "responda em JSON, sem comentários" são duas exigências.
-_NEGATIVE_CLAUSE = re.compile(r",\s+(?:(?:e|and)\s+)?(?=(?:sem|nunca|jamais|não|never|without|not|do not|don't)\b)")
+_NEGATIVE_CLAUSE = re.compile(r",\s+(?:(?:e|and)\s+)?(?=(?:sem|nunca|jamais|não|never|without|not|do not|don't)\b(?!\s+`))")
+# "`A`, não `B`" explica A; não é uma proibição à parte.
+_CONTRAST = re.compile(r"(`[^`\n]+`),?\s+(?:(?:e|and)\s+)?(?:não|not)\s+`([^`\n]+)`", re.IGNORECASE)
 _STARTS_CONDITION = re.compile(r"(?:se|caso|quando|enquanto|if|when|while|unless)\b", re.IGNORECASE)
 _WORD = re.compile(r"[a-z][a-z0-9_]*")
 
 
-def _units(text: str, lang: str) -> list[_Unit]:
+def _units(text: str, lang: str, read_all: bool = False) -> list[_Unit]:
+    """O motivo ("..., porque X não se traduz") e o código de exemplo não são exigência.
+
+    ``read_all`` lê os dois: a candidata pode dizer uma regra ali.
+    """
     units: list[_Unit] = []
-    negative_section = False
-    in_fence = False
-    for line in text.splitlines():
-        if _FENCE.match(line):
+    negative_section = asked = under_label = list_under_label = False
+    in_fence = in_code = False
+    lines = text.splitlines()
+    for line, following in zip(lines, [*lines[1:], ""], strict=True):
+        if fence := _FENCE.match(line):
             in_fence = not in_fence
+            in_code = in_fence and is_code_sample(fence.group(1))
             continue
-        if not line.strip():
+        if not line.strip() or in_code and not read_all:
             continue
         heading = None if in_fence else _HEADING.match(line)
         body = heading.group(2) if heading else line
-        listed = bool(_BULLET.match(body))
+        bullet = _BULLET.match(body)
+        listed = bool(bullet)
+        digits = re.search(r"\d+", bullet.group()) if bullet else _TABLE_STEP.match(body)
+        number = int(digits.group().strip(" |*.ºª")) if digits else 0
         body = _BULLET.sub("", body).strip()
         bare = body.strip("*_ ")
         is_title = bool(heading) and not _is_instruction(body)
         # Rótulo sozinho na linha ("Proibido:", "**Evite**") vale para os itens abaixo, como um título.
-        if is_title or (not listed and (bare.endswith(":") or (body.startswith("**") and body.endswith("**")))):
-            negative_section = bool(lex.NEGATIVE_TITLE[lang].search(lex.normalize(bare)))
+        is_label = not listed and (bare.endswith(":") or (body.startswith("**") and body.endswith("**")))
+        if is_title or is_label:
+            title = lex.normalize(bare)
+            # "Alguém se feriu?" → "Sim" / "Não": o "Não" responde à pergunta, não proíbe o que vem abaixo.
+            is_answer = asked and title.strip(" .:") in ("sim", "nao", "yes", "no")
+            asked = is_answer or title.endswith("?") or asked and is_label
+            negative_section = not is_answer and bool(lex.NEGATIVE_TITLE[lang].search(title))
+            list_under_label = False
+        elif listed:
+            list_under_label = under_label
+        elif list_under_label:  # o parágrafo depois da lista já não faz parte do rótulo "Proibido:"
+            negative_section = list_under_label = False
+        under_label = not is_title and (is_label or under_label)
+        is_title = is_title or bool(_TABLE_RULE.match(following))  # o cabeçalho da tabela também não é uma regra
         after_semicolon = False
         for clause in _clauses(body):
-            norm = lex.RATIONALE.sub("", lex.normalize(clause))
-            words = _content_words(norm)
+            full = lex.normalize(_CONTRAST.sub(r"\1", clause))
+            norm = lex.RATIONALE.sub("", full)
+            words = _content_words(norm if listed else _TABLE_STEP.sub("", norm))
             if words:
                 # Depois de ";" costuma vir a explicação do passo, não outro passo.
                 step = listed and not after_semicolon
-                units.append(_Unit(clause.strip(), norm, lang, words, negative_section and not is_title, step, is_title))
+                prohibited = negative_section and not is_title
+                introduces = not listed and clause.rstrip("*_ ").endswith(":")
+                aside = after_semicolon or in_fence or introduces or _is_persona(norm, first=not units)
+                units.append(_Unit(clause.strip(), norm, lang, words, prohibited, step, aside, is_title, number))
+                number = 0  # só a primeira oração da linha é o passo
+            if read_all and (reason := " ".join(m.group(0) for m in lex.RATIONALE.finditer(full))):
+                if words := _content_words(reason):
+                    units.append(_Unit(clause.strip(), reason.strip(" ,"), lang, words, False, False, True, False))
             after_semicolon = clause.rstrip().endswith(";")
     return units
 
@@ -134,6 +183,14 @@ def _clauses(body: str) -> list[str]:
     return clauses
 
 
+_PERSONA = re.compile(r"(?:voce|you|seu (?:papel|trabalho)|your (?:role|job)|atue como|aja como|act as)\b")
+
+
+def _is_persona(norm: str, first: bool) -> bool:
+    """Apresentação na primeira frase ("Você cuida das reservas"): quem responde, não o que fazer."""
+    return first and bool(_PERSONA.match(norm))
+
+
 def _is_instruction(heading: str) -> bool:
     """Skills curtas escrevem a própria instrução como título ("# Explique conceitos.")."""
     return heading.rstrip().endswith((".", ";")) and len(heading.split()) >= 3
@@ -141,7 +198,8 @@ def _is_instruction(heading: str) -> bool:
 
 def _content_words(norm: str) -> tuple[str, ...]:
     """Palavras com significado, na ordem e sem repetição, mais os números em forma comparável."""
-    words = [w for w in _WORD.findall(norm) if len(w) > 2 and w not in lex.STOPWORDS and w not in lex.NUMBER_WORDS]
+    words = [lex.COMMAND_VERBS.get(w, w) for w in _WORD.findall(norm)]
+    words = [w for w in words if len(w) > 2 and w not in lex.STOPWORDS and w not in lex.NUMBER_WORDS]
     numbers = [f"#{kind}{value:g}" for kind, value in _numbers(norm) if value > 1]
     return tuple(dict.fromkeys(words + numbers))
 
@@ -150,11 +208,6 @@ def _content_words(norm: str) -> tuple[str, ...]:
 
 def _found(word: str, words: Iterable[str]) -> bool:
     return any(lex.same_concept(word, other) for other in words)
-
-
-def _coverage(unit: _Unit, words: Iterable[str], weights: dict[str, float]) -> float:
-    total = sum(weights[w] for w in unit.words)
-    return sum(weights[w] for w in unit.words if _found(w, words)) / total
 
 
 _ACRONYM = re.compile(r"\b[A-Z]{3,}\b")
@@ -168,12 +221,6 @@ def _weights(units: list[_Unit]) -> dict[str, float]:
     counts = Counter(w for u in units for w in u.words)
     acronyms = {a.lower() for u in units if not u.text.isupper() for a in _ACRONYM.findall(u.text)}
     return {w: (2.0 if w[0] == "#" or w in acronyms else 1.0) / n for w, n in counts.items()}
-
-
-def _windows(units: list[_Unit], size: int = 3) -> list[tuple[set[str], list[_Unit]]]:
-    """Trechos de 1 a ``size`` unidades seguidas: a reescrita pode dividir uma regra em várias."""
-    chunks = [units[i:i + n] for i in range(len(units)) for n in range(1, size + 1) if i + n <= len(units)]
-    return [({w for u in chunk for w in u.words}, chunk) for chunk in chunks]
 
 
 # ── comandos e literais ──────────────────────────────────────────────────────
@@ -216,7 +263,8 @@ def _literals(text: str) -> list[str]:
             bare = _INLINE_CODE.sub(" ", line)
             found += [p for p in _PARENS.findall(bare) if _looks_like_command(p)]
             found += [m.group(0) for m in _LITERAL.finditer(bare)]
-    return list(dict.fromkeys(f.strip() for f in found if f.strip(_EDGES)))
+    found = [lex.JS_LIBRARY.sub(r"\1", f.strip()) for f in found if f.strip(_EDGES) and not _DATE.fullmatch(f.strip())]
+    return list(dict.fromkeys(found))
 
 
 def _without_literals(text: str) -> str:
@@ -229,7 +277,10 @@ def _without_literals(text: str) -> str:
 def _check_literals(original: str, candidate: str) -> list[Violation]:
     haystack = candidate.lower().replace("aaaa", "yyyy")
     violations = []
+    illustrative = _illustrative(original) | _filled_in(original, candidate)
     for literal in _literals(original):
+        if literal in illustrative or _follows_pattern(literal, candidate):
+            continue
         tokens = [t.strip(_EDGES) for t in re.split(r"[\s{}\[\],\"]+", literal.lower().replace("aaaa", "yyyy"))]
         missing = [t for t in tokens if len(t) > 1 and not re.search(rf"(?<![\w-]){re.escape(t)}(?!\w)", haystack)]
         if not missing and _looks_like_command(literal):
@@ -237,6 +288,43 @@ def _check_literals(original: str, candidate: str) -> list[Violation]:
         if missing:
             violations.append(Violation("comando ou literal perdido", literal, f"falta {', '.join(missing)}"))
     return violations
+
+
+def _illustrative(text: str) -> set[str]:
+    """Em "`A`, não `B`", B é só o contraste; numa regra de nomes, A também é só um exemplo."""
+    found = set()
+    for line in text.splitlines():
+        # "Função tem nome em português: `enviarResumo`."
+        if (match := _NAME_EXAMPLE.search(line)) and lex.NAMING.search(lex.normalize(line[:match.start(1)])):
+            found.add(match.group(1))
+        for match in _CONTRAST.finditer(line):
+            found.add(match.group(2).strip())
+            if lex.NAMING.search(lex.normalize(line[:match.start()])) and not _looks_like_command(match.group(1).strip("`")):
+                found.add(match.group(1).strip("` "))
+    return found
+
+
+_VARIABLE = re.compile(r"\{\{?[^{}\n]+\}?\}")
+_NAME_EXAMPLE = re.compile(r"\w{3,} \w+.*:\s*`([A-Za-z]\w*)`[.;]?\s*$")
+_FILLED_LABEL = re.compile(r"^\W*([^\W\d_][^:\n{}]*):\**[ \t]*([^\n{}]*\{.+)$", re.MULTILINE)
+
+
+def _filled_in(original: str, candidate: str) -> set[str]:
+    """No modelo "Data: {dia}, {hora}", a candidata pode mostrar os campos preenchidos: "Data: 3 de maio, 8h"."""
+    found: set[str] = set()
+    for label, value in _FILLED_LABEL.findall(original):
+        shown = r"[^\n{}]+".join(map(re.escape, _VARIABLE.split(value.strip())))
+        if re.search(rf"^\W*{re.escape(label.strip())}\W*:\**[ \t]*{shown}", candidate, re.MULTILINE | re.IGNORECASE):
+            found.update(_VARIABLE.findall(value))
+    return found
+
+
+def _follows_pattern(literal: str, candidate: str) -> bool:
+    """`idx_<tabela>_<coluna>` mostrado já preenchido: `idx_pedidos_cliente`."""
+    fixed = _PLACEHOLDER.split(literal)
+    if len(fixed) < 2 or " " in _PLACEHOLDER.sub("", literal) or not re.search(r"[A-Za-z]{2}", "".join(fixed)):
+        return False
+    return bool(re.search(r"(?<![\w-])" + r"[\w.-]+".join(map(re.escape, fixed)), candidate, re.IGNORECASE))
 
 
 _PLACEHOLDER = re.compile(r"<[^<>\n]+>|\{[^{}\n]+\}|\[[^\[\]\n]+\]|\$\w+")
@@ -256,13 +344,53 @@ def _missing_together(tokens: list[str], text: str) -> list[str]:
     return best
 
 
+_DATE = re.compile(r"(?<![\w./-])(\d{1,4})([/.-])(\d{1,2})\2(\d{4}|\d{2})(?![\w/-])")
+_DATE_MASK = re.compile(r"\b(d{1,2}|a{4}|y{4})([/.-])(m{1,2})\2(a{4}|y{4}|a{2}|y{2}|d{1,2})\b")
+
+
+def _date_shapes(norm: str) -> set[tuple[int, str, int, int]]:
+    """"12/03/2024" e "DD/MM/AAAA" têm a mesma forma: (2, "/", 2, 4)."""
+    found = (*_DATE.findall(norm), *_DATE_MASK.findall(norm.replace("dia/mes/ano", "dd/mm/aaaa")))
+    return {(len(a), separator, len(b), len(c)) for a, separator, b, c in found}
+
+
+def _check_dates(original: list[_Unit], candidate_text: str) -> list[Violation]:
+    """Data de exemplo vale pelo formato; prazo vale pela data."""
+    target = lex.normalize(candidate_text)
+    violations = []
+    for unit in original:
+        norm = lex.normalize(unit.text)
+        for match in _DATE.finditer(norm):
+            before, shown = norm[:match.start()], match.group(0)
+            in_code = re.search(rf"`[^`]*{re.escape(shown)}[^`]*`", unit.text) and not lex.DATE_LIMIT.search(before)
+            if in_code or lex.DATE_EXAMPLE.search(before):
+                if not _date_shapes(shown) & _date_shapes(target):
+                    violations.append(Violation("formato perdido", unit.text, f"não há mais data como {shown}"))
+            elif shown not in target:
+                numbers = {int(n) for n in (match.group(1), match.group(4))}  # "12 de março de 2024"
+                if not numbers <= {int(n) for n in re.findall(r"\d+", _DATE.sub(" ", target))}:
+                    violations.append(Violation("número ou limite perdido", unit.text, f"não há mais {shown}"))
+    return violations
+
+
+def _check_fields(original: str, candidate: str) -> list[Violation]:
+    """Chave do JSON ou YAML de exemplo, rótulo do modelo ou coluna da tabela que sumiu."""
+    missing = missing_fields(original, candidate, _content_words)
+    lines = original.splitlines()
+    return [
+        Violation("campo perdido", next((ln.strip() for ln in lines if name in lex.normalize(ln)), name), f"falta {name}")
+        for name in missing
+    ]
+
+
 def _check_fixed_answers(original: str, candidate: str) -> list[Violation]:
     """Resposta fixa pedida entre aspas: 'escreva "Não encontrei"'."""
     target = re.sub(r"\W+", " ", lex.normalize(candidate))
     violations = []
     for line in original.splitlines():
         for match in _QUOTED.finditer(line):
-            if not lex.SAYS.search(lex.normalize(line[:match.start()])):
+            before = lex.normalize(line[:match.start()])
+            if not lex.SAYS.search(before) and not lex.FIXED_WORDING.search(before):
                 continue
             words = re.sub(r"\W+", " ", lex.normalize(match.group(1))).split()
             present = sum(bool(re.search(rf"\b{w}\b", target)) for w in words)
@@ -273,17 +401,24 @@ def _check_fixed_answers(original: str, candidate: str) -> list[Violation]:
 
 # ── números e limites ────────────────────────────────────────────────────────
 
+_EXACT_LIMIT = rf"(?:exatamente|apenas|somente|so|exactly|only|just|{lex.UPPER_LIMIT}|{lex.LOWER_LIMIT})"
 _NUMBER_WORD = "|".join(sorted(lex.NUMBER_WORDS, key=len, reverse=True))
 _SPELLED = re.compile(rf"\b(?:{_NUMBER_WORD})(?:(?:\s+e\s+|\s+and\s+|\s+|-)(?:{_NUMBER_WORD}))*\b")
+_TIME_UNIT = (
+    r"h\b|horas?\b|hours?\b|min\b|minutos?\b|minutes?\b|s\b|seg\b|segundos?\b|seconds?\b|dias?\b|days?\b"
+    r"|semanas?\b|weeks?\b|mes(?:es)?\b|months?\b|anos?\b|years?\b"
+)
 _NUMBER = re.compile(
     r"(?<![\w.,/-])(?P<n>[1-9]\d{0,2}(?:(?:\.\d{3})+(?:,\d+)?|(?:,\d{3})+(?:\.\d+)?)(?!\d)|\d+(?:[.,]\d+)?)"
-    r"\s*(?P<u>%|por cento\b|percent\b|mil\b|k\b|h\b|horas?\b|hours?\b|min\b|minutos?\b|minutes?\b"
-    r"|s\b|seg\b|segundos?\b|seconds?\b|dias?\b|days?\b|semanas?\b|weeks?\b|mes(?:es)?\b|months?\b|anos?\b|years?\b)?"
+    rf"\s*(?P<u>%|por cento\b|percent\b|mil\b|k\b|{_TIME_UNIT})?"
 )
 _CLOCK = re.compile(r"\b(\d{1,2})[:h](\d{2})\b")
+# "Fase 3" e "volte ao passo 2" nomeiam uma parte do texto; a reescrita pode renumerar.
 _REFERENCE = re.compile(
-    r"\b(?:fase|etapa|passo|item|regra|secao|capitulo|nivel|versao|phase|step|rule|section|level|version)s?\s+$"
+    r"\b(?:fase|etapa|passo|item|regra|secao|capitulo|parte|phase|step|rule|section|chapter|part)s?\s+\d+"
 )
+_HEADING_NUMBER = re.compile(r"^(\s{0,3}#{1,6}\s+)\d{1,2}(?:\.\d{1,2})*(?:[.):]|\s+[-–—])?\s+(?=[^a-zà-ý])")
+_BOLD_NUMBER = re.compile(r"^(\s*(?:[-*+•]\s+)?(?:\*\*|__))\d{1,2}[.)]\s+")
 _MINUTES = {
     "seg": 1 / 60, "sec": 1 / 60, "sem": 10080, "s": 1 / 60, "h": 60, "d": 1440, "w": 10080,
     "mes": 43200, "mon": 43200, "a": 518400, "y": 518400, "m": 1,
@@ -309,6 +444,15 @@ def _spelled_to_digits(match: re.Match[str]) -> str:
     return " e ".join(f"{n:g}" for n in numbers)
 
 
+def _to_digits(norm: str) -> str:
+    """Números e ordinais por extenso viram algarismos: "do décimo primeiro ao trigésimo" → "do 11o ao 30o".
+
+    O "o" fica porque "décimo dia" é uma posição, não dez dias de prazo.
+    """
+    norm = lex.ORDINAL.sub(lambda m: f"{lex.ORDINAL_TENS[m.group(1)] + lex.ORDINAL_UNITS.index(m.group(2) or '')}o", norm)
+    return _SPELLED.sub(_spelled_to_digits, norm)
+
+
 def _numbers(norm: str) -> list[tuple[str, float]]:
     """Números do texto em forma comparável: ("t", minutos), ("%", valor) ou ("", valor)."""
     return [(kind, value) for kind, value, _ in _numbers_as_written(norm)]
@@ -316,9 +460,10 @@ def _numbers(norm: str) -> list[tuple[str, float]]:
 
 def _numbers_as_written(norm: str) -> list[tuple[str, float, float]]:
     """Como ``_numbers``, mais o número sem a unidade: "90 dias" e, numa tabela de dias, "90"."""
+    norm = _DATE.sub(" ", norm)
     for pattern, amount in lex.QUANTITIES:
         norm = pattern.sub(amount, norm)
-    norm = _SPELLED.sub(_spelled_to_digits, norm)
+    norm = _to_digits(norm)
     found = [("t", clock := int(h) * 60.0 + int(m), clock) for h, m in _CLOCK.findall(norm)]
     for match in _NUMBER.finditer(_CLOCK.sub(" ", norm)):
         raw, unit = match.group("n"), match.group("u") or ""
@@ -342,10 +487,10 @@ def _numbers_as_written(norm: str) -> list[tuple[str, float, float]]:
 def _only_opposite_limit(value: float, unit: _Unit, candidate: list[_Unit]) -> bool:
     """"no máximo 5" que virou "no mínimo 5" (ou o contrário)."""
     number = rf"\s+(?:de\s+)?{value:g}\b"
-    rule = _SPELLED.sub(_spelled_to_digits, unit.norm)
+    rule = _to_digits(unit.norm)
     for same, opposite in ((lex.UPPER_LIMIT, lex.LOWER_LIMIT), (lex.LOWER_LIMIT, lex.UPPER_LIMIT)):
         if re.search(rf"\b{same}{number}", rule) and not unit.negative:
-            mentions = [_SPELLED.sub(_spelled_to_digits, u.norm) for u in candidate if not u.negative]
+            mentions = [_to_digits(u.norm) for u in candidate if not u.negative]
             mentions = [m for m in mentions if re.search(rf"\b{value:g}\b", m)]
             return bool(mentions) and all(
                 re.search(rf"\b{opposite}{number}", m) and not re.search(rf"\b{same}{number}", m) for m in mentions
@@ -355,7 +500,7 @@ def _only_opposite_limit(value: float, unit: _Unit, candidate: list[_Unit]) -> b
 
 def _restated_limit(value: float, norm: str, target: str) -> bool:
     """"mais de 8" dito "9 ou mais"; "menores de 18" dito "16 ou 17"."""
-    norm, target = (_SPELLED.sub(_spelled_to_digits, text) for text in (norm, target))
+    norm, target = (_to_digits(text) for text in (norm, target))
     for form, step in ((lex.LESS_THAN, -1), (lex.MORE_THAN, 1)):
         if re.search(rf"(?<!\w){form}\s+{value:g}\b", norm) and re.search(rf"\b{value + step:g}\b", target):
             return True
@@ -372,23 +517,31 @@ _BARE_NUMBER = re.compile(r"(?<![\w.,/-])(\d+(?:[.,]\d+)?)(?![\d.,]*\d)(?!\s*(?!
 
 
 def _bare_numbers(text: str) -> set[float]:
-    lines = (_SPELLED.sub(_spelled_to_digits, lex.normalize(line)) for line in text.splitlines())
+    lines = (_to_digits(lex.normalize(line)) for line in text.splitlines())
     return {float(n.replace(",", ".")) for line in lines for n in _BARE_NUMBER.findall(line)}
 
 
+def _without_numbering(text: str) -> str:
+    """Texto sem o número dos itens de lista e dos títulos: numerar não é dizer um limite."""
+    lines = (_HEADING_NUMBER.sub(r"\1", _BOLD_NUMBER.sub(r"\1", _BULLET.sub("", line))) for line in text.splitlines())
+    return "\n".join(_REFERENCE.sub(" ", lex.normalize(line)) for line in lines)
+
+
 def _check_numbers(original: list[_Unit], candidate: list[_Unit], candidate_text: str) -> list[Violation]:
-    target = lex.normalize(candidate_text)
+    by_line = _without_numbering(candidate_text)
+    target = " ".join(by_line.split())
     written = _numbers_as_written(target)
     available = {(kind, value) for kind, value, _ in written}
     # Sem unidade de um dos lados ("mulheres, a cada 90" / "Mulheres: 90 dias"), vale o número escrito.
-    any_unit, no_unit = {raw for *_, raw in written}, _bare_numbers(candidate_text)
+    any_unit, no_unit = {raw for *_, raw in written}, _bare_numbers(by_line)
     shown_counts = _shown_counts(candidate_text)
     ordinals = {("", n) for n, pattern in lex.ORDINALS.items() if pattern.search(target)}
+    target = _to_digits(target)
     violations = []
     for unit in original:
         norm = lex.normalize(_without_literals(unit.text))
-        for kind, value, raw in _numbers_as_written(_REFERENCE_NUMBER.sub(" ", norm)):
-            if value == 0 or not kind and value == 1:
+        for kind, value, raw in _numbers_as_written(lex.BOTH.sub(" ", _REFERENCE.sub(" ", norm))):
+            if value == 0 or not kind and (value == 1 or _is_spelled_out(value, norm)):
                 continue
             equivalents = {(kind, value)}
             if kind == "%":
@@ -396,14 +549,102 @@ def _check_numbers(original: list[_Unit], candidate: list[_Unit], candidate_text
             if not equivalents & (available | ordinals) and raw not in (no_unit if kind else any_unit):
                 if _restated_limit(value, norm, target):
                     continue
-                parts = {int(n) for n in _PARTS.findall(_SPELLED.sub(_spelled_to_digits, norm))}
+                parts = {int(n) for n in _PARTS.findall(_to_digits(norm))}
                 if value in parts & shown_counts:
                     continue
-                shown = f"{value:g}%" if kind == "%" else f"{value:g} min" if kind else f"{value:g}"
-                violations.append(Violation("número ou limite perdido", unit.text, f"não há mais {shown}"))
+                violations.append(Violation("número ou limite perdido", unit.text, f"não há mais {_shown(kind, value)}"))
             elif _only_opposite_limit(value, unit, candidate):
                 violations.append(Violation("limite invertido", unit.text, f"{value:g} mudou de máximo para mínimo"))
     return violations
+
+
+_ENUMERATED = re.compile(r"(\d+) (?:\w+ ){0,2}\w+: ([^.;:]+)")
+
+
+def _is_spelled_out(value: float, norm: str) -> bool:
+    """"quatro itens: água, sabão, secagem e ferro": a contagem só repete a lista.
+
+    "Duas versões: A e B" não entra: ali o "duas" diz que uma só não basta.
+    """
+    match = _ENUMERATED.search(_to_digits(norm))
+    if not match or value < 3 or int(match.group(1)) != value or re.search(rf"\b{_EXACT_LIMIT}\s+{value:g}\b", norm):
+        return False
+    return len(re.split(r",\s*(?:(?:e|ou|and|or) )?|\s(?:e|ou|and|or)\s", match.group(2))) == value
+
+
+def _shown(kind: str, value: float) -> str:
+    return f"{value:g}%" if kind == "%" else f"{value:g} min" if kind else f"{value:g}"
+
+
+def _check_changed_numbers(
+    original: list[_Unit], candidate: list[_Unit], index: ConceptIndex, weights: dict[str, float]
+) -> list[Violation]:
+    """O número ainda existe em algum lugar do texto, mas a regra dele agora diz outro."""
+    copies = _copies(original, candidate)
+    asked = [_digits(lex.normalize(_without_literals(u.text))) for u in original]
+    said = [_digits(u.norm) for u in candidate]
+    numbers = [_numbers(text) for text in said]
+    everything = {n for text in asked for n in _numbers(text)}
+    # Para cada regra com número, as frases da candidata que mais falam dela.
+    matches: list[set[int]] = []
+    for unit, norm in zip(original, asked, strict=True):
+        rest = [w for w in unit.words if w[0] != "#"]
+        # Uma linha de tabela só com prazos ("| 11º ao 30º dia | a cada 2 dias |") não diz de que regra se trata.
+        has_topic = len(rest) >= 2 and not all(re.match(_TIME_UNIT, w) for w in rest)
+        scores = index.coverage(rest, weights) if has_topic and _numbers(norm) else np.zeros(0)
+        matches.append({int(i) for i in np.flatnonzero((scores >= SAME_RULE_COVERAGE) & (scores == best(scores)))})
+    owners = Counter(i for found in matches for i in found)
+    violations = []
+    for unit, norm, same_rule in zip(original, asked, matches, strict=True):
+        if unit.heading or _as_copied(unit) in copies:
+            continue
+        own = _numbers(norm)
+        for kind, value in own:
+            if value == 0 or not kind and value == 1:
+                continue
+            thing = _counted_thing(norm, value) if not kind else ""
+            about = {i for i in same_rule if any(_is_change(n, own, thing, said[i]) for n in numbers[i] if n[0] == kind)}
+            if thing:
+                about |= {
+                    i for i, found in enumerate(numbers) if any(_is_change(n, everything, thing, said[i]) for n in found)
+                }
+            about = {i for i in about if _as_copied(candidate[i]) not in copies}
+            # A frase vizinha também pode trazer o número, se não for a frase de outra regra.
+            around = {i + step for i in about for step in (-1, 1)} - about
+            near = about | {i for i in around if 0 <= i < len(said) and not owners[i]}
+            if about and not any(
+                _restated_limit(value, norm, said[i])
+                or ((kind, value) in numbers[i] and _same_thing(thing, _counted_thing(said[i], value)))
+                for i in near
+            ):
+                detail = f"{_shown(kind, value)} mudou em \"{candidate[min(about)].text[:80]}\""
+                violations.append(Violation("número ou limite trocado", unit.text, detail))
+    return violations
+
+
+def _digits(norm: str) -> str:
+    return _to_digits(_REFERENCE.sub(" ", norm))
+
+
+def _is_change(number: tuple[str, float], known: Iterable[tuple[str, float]], thing: str, digits: str) -> bool:
+    """Número novo contando a mesma coisa: "3 parágrafos" → "5 parágrafos", não "2 exemplos"."""
+    kind, value = number
+    if number in known or value == 0 or not kind and value == 1:
+        return False
+    other = _counted_thing(digits, value) if not kind else ""
+    return bool(other) == bool(thing) and _same_thing(thing, other)
+
+
+def _same_thing(thing: str, other: str) -> bool:
+    return not thing or not other or lex.same_concept(thing, other)
+
+
+def _counted_thing(digits: str, value: float) -> str:
+    """O que o número conta: "no máximo 3 parágrafos curtos" → "paragrafos"."""
+    for number, word in re.findall(r"(?<![\w.,/-])(\d+(?:[.,]\d+)?)\s+(?:de\s+|of\s+)?([a-z]{3,})", digits):
+        if float(number.replace(",", ".")) == value and word not in lex.STOPWORDS:
+            return word
+    return ""
 
 
 _PARTS = re.compile(
@@ -425,10 +666,6 @@ def _shown_counts(text: str) -> set[int]:
     return counts | set(levels.values())
 
 
-# "volte à fase 2" aponta para outra parte do texto; a reescrita pode renumerar.
-_REFERENCE_NUMBER = re.compile(_REFERENCE.pattern.removesuffix(r"\s+$") + r"\s+\d+")
-
-
 # ── formato de saída ─────────────────────────────────────────────────────────
 
 def _check_format(original: list[_Unit], candidate_text: str) -> list[Violation]:
@@ -437,7 +674,7 @@ def _check_format(original: list[_Unit], candidate_text: str) -> list[Violation]
     for unit in original:
         if unit.prohibits:  # "não diga frases como X" não pede frases
             continue
-        norm = lex.normalize(_without_literals(unit.text))
+        norm = lex.PLAIN_LANGUAGE.sub(" ", lex.normalize(_without_literals(unit.text)))
         for name, pattern in lex.FORMATS.items():
             if name in seen or not pattern.search(norm):
                 continue
@@ -456,124 +693,205 @@ def _is_strong(unit: _Unit) -> bool:
 
 
 def _is_limited(unit: _Unit) -> bool:
-    return unit.negative or unit.has(lex.LIMITING)
+    """Proíbe ou restringe; "até 20 caracteres" só limita a quantidade."""
+    return unit.negative or bool(lex.LIMITING[unit.lang].search(_AMOUNT_LIMIT.sub(" ", unit.norm)))
 
 
-def _check_rules(original: list[_Unit], candidate: list[_Unit], weights: dict[str, float]) -> list[Violation]:
-    windows = _windows(candidate)
+_AMOUNT_LIMIT = re.compile(rf"\b(?:{lex.UPPER_LIMIT}|{lex.AT_MOST})\s+(?:de\s+|of\s+)?\d[\d.,]*")
+
+
+def _check_rules(
+    original: list[_Unit], candidate: list[_Unit], index: ConceptIndex, weights: dict[str, float]
+) -> list[Violation]:
+    limited = np.array([_is_limited(u) for u in candidate], dtype=bool)
+    # Frase copiada responde só por si: não prova que outra, apagada, continua lá.
+    copies = _copies(original, candidate)
+    fresh = np.array([_as_copied(u) not in copies for u in candidate], dtype=bool)
     violations = []
     for unit in original:
-        if unit.heading or not (_is_strong(unit) or unit.listed):
+        if not _is_checked(unit) or _as_copied(unit) in copies:
             continue
-        if not unit.prohibits and len(unit.words) < (2 if _is_strong(unit) else 3):
+        if best(index.coverage(unit.words, weights)) >= SAME_RULE_COVERAGE and not unit.prohibits:
             continue
-        scored = [(_coverage(unit, words, weights), chunk) for words, chunk in windows]
-        best = max((score for score, _ in scored), default=0.0)
+        scores = [index.coverage(unit.words, weights, size, fresh) for size in range(1, WINDOW + 1)]
+        found = max(best(s) for s in scores)
         if unit.prohibits:
-            violations += _check_prohibition(unit, scored, best, candidate, weights)
-        elif best < (RULE_COVERAGE if _is_strong(unit) else STEP_COVERAGE):
-            kind = "regra perdida" if _is_strong(unit) else "passo perdido"
-            violations.append(Violation(kind, unit.text, f"cobertura {best:.0%}"))
+            violations += _check_prohibition(unit, scores, limited, candidate, index, weights)
+        elif found < (RULE_COVERAGE if _is_strong(unit) else STEP_COVERAGE):
+            kind = "regra perdida" if _is_strong(unit) else "passo perdido" if unit.listed else "instrução perdida"
+            violations.append(Violation(kind, unit.text, f"cobertura {found:.0%}"))
     return violations
 
 
-def _drop_paraphrased(lost: list[Violation], original: list[_Unit], candidate: list[_Unit]) -> list[Violation]:
-    """Tira as perdas que são só paráfrase: a lista de sinônimos nunca cobre todas as formas de dizer."""
+def _is_checked(unit: _Unit) -> bool:
+    """Regra, proibição, passo ou instrução solta; título e explicação não são exigência."""
+    if unit.heading or unit.aside and not (_is_strong(unit) or unit.listed):
+        return False
+    return unit.prohibits or len(unit.words) >= 2
+
+
+def _as_copied(unit: _Unit) -> tuple[str, bool]:
+    return unit.norm.strip(" .;:!"), unit.prohibits
+
+
+def _copies(original: list[_Unit], candidate: list[_Unit]) -> set[tuple[str, bool]]:
+    return {_as_copied(u) for u in original} & {_as_copied(u) for u in candidate}
+
+
+def _drop_paraphrased(
+    lost: list[Violation], original: list[_Unit], candidate: list[_Unit], rewritten: bool
+) -> tuple[list[Violation], bool]:
+    """Tira as perdas que são só paráfrase: a lista de sinônimos nunca cobre todas as formas de dizer.
+
+    O segundo valor é falso se o modelo de embeddings não pôde ser usado.
+    """
     inverted = [v for v in lost if v.kind == "proibição invertida"]  # o texto oposto está lá: não é paráfrase
     lost = [v for v in lost if v not in inverted]
     if not lost or not candidate:
-        return inverted + lost
+        return inverted + lost, True
     prohibitions = {u.text for u in original if u.prohibits}
-    chunks = [chunk for _, chunk in _windows(candidate)]
+    chunks = [candidate[i:i + n] for i in range(len(candidate)) for n in range(1, WINDOW + 1) if i + n <= len(candidate)]
     # O modelo quase não distingue "guarde" de "não guarde": proibição só casa com trecho que limita.
-    limited = [all(_is_limited(u) for u in chunk) for chunk in chunks]
-    scores = similarities([v.requirement for v in lost], [" ".join(u.text for u in chunk) for chunk in chunks])
+    limiting = [i for i, chunk in enumerate(chunks) if all(_is_limited(u) for u in chunk)]
+    copies = _copies(original, candidate)
+    enough = [SAME_SENTENCE if all(_as_copied(u) in copies for u in chunk) else SAME_MEANING for chunk in chunks]
+    passages = [" ".join(u.text for u in chunk) for chunk in chunks]
+    scores = similarities([v.requirement for v in lost], passages)
+    related = {v.requirement for v in lost}
     if scores:
-        lost = [
-            v
-            for v, row in zip(lost, scores, strict=True)
-            if max((s for s, ok in zip(row, limited, strict=True) if ok or v.requirement not in prohibitions), default=0)
-            < SAME_MEANING
-        ]
-    # Se a candidata proíbe tantas coisas quanto a original, e uma delas não corresponde a nenhuma da
-    # original, essa é, quase sempre, a que parece faltar.
-    new = [u for u in candidate if u.prohibits and not any(_shares_word(u, o) for o in original if o.prohibits)]
-    missing = [v for v in lost if v.requirement in prohibitions]
-    if len(new) >= len(missing) and sum(u.prohibits for u in candidate) >= sum(u.prohibits for u in original):
-        lost = [v for v in lost if v not in missing]
-    return inverted + lost
+        # "Nunca exponha senhas" e "nunca use emojis" só se parecem pelo "nunca": a proibição também é
+        # comparada sem a negação.
+        missing = [v.requirement for v in lost if v.requirement in prohibitions]
+        rows = missing and limiting and similarities(
+            [_bare(text, original[0].lang) for text in missing], [_bare(passages[i], candidate[0].lang) for i in limiting]
+        )
+        bare = dict(zip(missing, rows, strict=True)) if rows else {}
+        still_lost, related = [], set()
+        for v, row in zip(lost, scores, strict=True):
+            if v.requirement in prohibitions:
+                topic = dict(zip(limiting, bare[v.requirement], strict=True)) if bare else {}
+                row = [min(s, topic.get(i, 0.0)) for i, s in enumerate(row)]
+                if max(topic.values(), default=0.0) >= SAME_TOPIC:
+                    related.add(v.requirement)
+            if not any(s >= least for s, least in zip(row, enough, strict=True)):
+                still_lost.append(v)
+        lost = still_lost
+    if not rewritten:
+        return inverted + lost, scores is not None
+    # Numa reescrita completa que proíbe tantas coisas quanto a original, a proibição nova, que não
+    # corresponde a nenhuma da original, é, quase sempre, a que parece faltar.
+    prohibited = ConceptIndex([u.words for u in original if u.prohibits])
+    said = [u for u in candidate if u.prohibits and not u.text.endswith(":")]  # "São proibidas:" só abre a lista
+    new = [u for u in said if not any(prohibited.has(w) for w in u.words)]
+    lost_prohibitions = [v for v in lost if v.requirement in prohibitions]
+    if len(new) >= len(lost_prohibitions) and len(said) >= sum(u.prohibits for u in original):
+        lost = [v for v in lost if v not in lost_prohibitions or v.requirement not in related]
+    return inverted + lost, scores is not None
+
+
+def _bare(text: str, lang: str) -> str:
+    """A proibição sem as palavras que negam: "Nunca exponha senhas" → "exponha senhas"."""
+    return " ".join(lex.PROHIBITION[lang].sub(" ", lex.NEGATION[lang].sub(" ", lex.normalize(text))).split()) or text
 
 
 def _check_prohibition(
     unit: _Unit,
-    scored: list[tuple[float, list[_Unit]]],
-    best: float,
+    scores: list[np.ndarray],
+    limited: np.ndarray,
     candidate: list[_Unit],
+    index: ConceptIndex,
     weights: dict[str, float],
 ) -> list[Violation]:
     # "sem texto adicional" equivale a "apenas X".
     if unit.has(lex.EXTRA_CONTENT) and any(u.has(lex.EXCLUSIVITY) for u in candidate):
         return []
-    limited = max(
-        (score for score, chunk in scored if any(_is_limited(u) and _shares_word(unit, u) for u in chunk)), default=0.0
-    )
-    if limited >= RULE_COVERAGE:
+    if _kept_instead(unit, candidate, index):
         return []
-    if best < AFFIRMATIVE_COVERAGE:
-        return [Violation("proibição perdida", unit.text, f"cobertura {best:.0%}")]
+    related = limited & (index.count(unit.words) > 0)
+    if any(best(score[spread(related, size)]) >= RULE_COVERAGE for size, score in enumerate(scores, 1)):
+        return []
+    forbidden = _forbidden_words(unit)
+    if best(index.coverage(forbidden, weights)[limited]) >= SAME_RULE_COVERAGE:  # "não dê bronca: pergunte o motivo"
+        return []
+    found = max(best(score) for score in scores)
+    if found < AFFIRMATIVE_COVERAGE:
+        return [Violation("proibição perdida", unit.text, f"cobertura {found:.0%}")]
     # O mesmo verbo, agora sem negação: "não recomende ações" → "indique ações".
-    condition, action = _required_words(unit), _forbidden_action(unit)
-    for other in candidate:
-        if any(_found(w, other.words) for w in condition):  # "não X sem Y" → "para X, primeiro Y"
+    condition, action = _required_words(unit), forbidden[0]
+    for position in np.flatnonzero(scores[0] >= SAME_RULE_COVERAGE):
+        other = candidate[position]
+        if any(index.hits(w)[position] for w in condition):  # "não X sem Y" → "para X, primeiro Y"
             continue
-        same_verb = action in other.words or _found(action, set(other.words).difference(unit.words))
-        if same_verb and _coverage(unit, other.words, weights) >= SAME_RULE_COVERAGE:
+        if not _found(action, _content_words(lex.CONDITIONAL[other.lang].sub(" ", other.norm))):  # "se pedirem X, ..."
+            continue
+        if action in other.words or _found(action, set(other.words).difference(unit.words)):
             return [Violation("proibição invertida", unit.text, f"virou \"{other.text[:80]}\"")]
     return []
 
 
-def _forbidden_action(unit: _Unit) -> str:
-    """O verbo negado: "jogador com 2 cartões não joga" proíbe jogar, não fala só do jogador."""
+def _kept_instead(unit: _Unit, candidate: list[_Unit], index: ConceptIndex) -> bool:
+    """"não apague a seção" dito "mantenha todas as seções"."""
+    action = _forbidden_words(unit)[0]
+    thing = [w for w in unit.words if w != action]
+    about = spread(index.count(thing) > 0, 2) if thing else np.ones(len(candidate), dtype=bool)
+    return any(
+        forbidden.match(action) and any(about[i] and kept.search(u.norm) for i, u in enumerate(candidate))
+        for forbidden, kept in lex.KEPT_INSTEAD
+    )
+
+
+def _forbidden_words(unit: _Unit) -> tuple[str, ...]:
+    """O que vem depois da negação: "jogador com 2 cartões não joga" proíbe jogar, não fala só do jogador."""
     mark = lex.PROHIBITION[unit.lang].search(unit.norm)
-    return next(iter(_content_words(unit.norm[mark.end():]) if mark else ()), unit.words[0])
-
-
-def _shares_word(unit: _Unit, other: _Unit) -> bool:
-    return any(_found(w, other.words) for w in unit.words)
+    return (_content_words(re.split("[:;]", unit.norm[mark.end():])[0]) if mark else ()) or unit.words
 
 
 def _permits(unit: _Unit) -> bool:
-    return unit.has(lex.PERMISSION) and not unit.has(lex.LIMITED_PERMISSION)
+    """"Pode X", mas não "mesmo que você possa X" nem "X pode ferir alguém e é proibido"."""
+    main_clause = lex.CONDITIONAL[unit.lang].sub(" ", unit.norm)
+    return bool(lex.PERMISSION[unit.lang].search(main_clause)) and not (
+        unit.has(lex.LIMITED_PERMISSION) or lex.FORBIDDEN.search(unit.norm)
+    )
 
 
-def _check_softening(original: list[_Unit], candidate: list[_Unit], weights: dict[str, float]) -> list[Violation]:
+def _check_softening(
+    original: list[_Unit], candidate: list[_Unit], index: ConceptIndex, weights: dict[str, float]
+) -> list[Violation]:
     """Regra ainda citada, mas agora opcional, permitida ou principal em vez de única."""
     original_text = " ".join(u.norm for u in original)
-    soft = [u for u in candidate if (m := lex.OPTIONAL[u.lang].search(u.norm)) and m.group(0) not in original_text]
-    firm_words = {w for u in candidate if u not in soft for w in u.words}
+    optional = np.array([u.has(lex.OPTIONAL) for u in candidate], dtype=bool)
+    soft = np.array(
+        [bool(m := lex.OPTIONAL[u.lang].search(u.norm)) and m.group(0) not in original_text for u in candidate], dtype=bool
+    )
+    recommended = np.array(
+        [bool(m := lex.RECOMMENDED.search(u.norm)) and m.group(0) not in original_text for u in candidate], dtype=bool
+    )
+    diluted = np.array([u.has(lex.DILUTED) for u in candidate], dtype=bool)
+    permits = np.array([_permits(u) for u in candidate], dtype=bool)
     violations = []
     for unit in original:
         if unit.heading or len(unit.words) < 2:
             continue
         # Palavra que só esta regra usa e que, na candidata, só aparece em frase opcional.
-        only_soft = [w for w in unit.words if weights[w] == 1 and not _found(w, firm_words)] if _is_strong(unit) else []
-        other = next((u for u in soft if any(_found(w, u.words) for w in only_soft)), None)
-        if other:
+        own = [index.hits(w) for w in unit.words if weights[w] == 1] if _is_strong(unit) else []
+        loose = soft | recommended if lex.MANDATORY.search(unit.norm) and not unit.prohibits else soft
+        only_soft = [position for hits in own if not (hits & ~loose).any() for position in np.flatnonzero(hits)]
+        if only_soft:
+            other = candidate[min(only_soft)]
             violations.append(Violation("regra afrouxada", unit.text, f"virou opcional em \"{other.text[:80]}\""))
             continue
-        about = [(_coverage(unit, u.words, weights), u) for u in candidate]
-        about = [(score, u) for score, u in about if score >= SAME_RULE_COVERAGE]
-        firm = max((s for s, u in about if not (u.has(lex.OPTIONAL) or u.has(lex.DILUTED) or _permits(u))), default=0.0)
-        for score, other in about:
-            if score < firm:
-                continue
-            if other in soft:
+        scores = index.coverage(unit.words, weights)
+        about = scores >= SAME_RULE_COVERAGE
+        firm = best(scores[about & ~(optional | diluted | permits)])
+        for position in np.flatnonzero(about & (scores >= firm)):
+            other = candidate[position]
+            if soft[position]:
                 violations.append(Violation("regra afrouxada", unit.text, f"virou opcional em \"{other.text[:80]}\""))
                 break
-            if unit.prohibits and _permits(other) and not _permits(unit):
+            if unit.prohibits and permits[position] and not _permits(unit):
                 violations.append(Violation("proibição invertida", unit.text, f"permitido em \"{other.text[:80]}\""))
                 break
-            if unit.has(lex.EXCLUSIVITY) and other.has(lex.DILUTED) and not other.has(lex.EXCLUSIVITY):
+            if unit.has(lex.EXCLUSIVITY) and diluted[position] and not other.has(lex.EXCLUSIVITY):
                 violations.append(Violation("exclusividade perdida", unit.text, f"virou \"{other.text[:80]}\""))
                 break
     return violations
@@ -606,48 +924,78 @@ def _required_words(unit: _Unit) -> tuple[str, ...]:
 
 def _check_freedom(original: list[_Unit], candidate: list[_Unit]) -> list[Violation]:
     """A original fixa ou manda preservar X e a candidata autoriza mudar X."""
+    free = [u for u in candidate if not u.negative and u.has(lex.CHANGE) and (_permits(u) or u.has(lex.OPTIONAL))]
     violations = []
-    for unit in original:
+    for unit in original if free else ():
         kept = [] if unit.heading else [m.group("o") for m in lex.KEEP_OBJECT.finditer(unit.norm)]
         if not unit.heading and _is_strong(unit) and any(p.search(unit.norm) for p in lex.FORMATS.values()):
             kept += ["formato", "estrutura"] if unit.lang == "pt" else ["format", "structure"]
-        for other in candidate:
-            if other.negative or not lex.FREE_CHANGE.search(other.norm):
-                continue
+        for other in free:
             if any(_found(o, other.words) for o in kept):
                 violations.append(Violation("regra afrouxada", unit.text, f"mudança livre em \"{other.text[:80]}\""))
                 break
     return violations
 
 
-def _check_swaps(original: list[_Unit], candidate: list[_Unit]) -> list[Violation]:
+_COPIED_RUN = 5  # palavras seguidas iguais a partir das quais uma frase conta como copiada
+
+
+def _check_swaps(original: list[_Unit], candidate: list[_Unit], index: ConceptIndex) -> list[Violation]:
     """Frase copiada quase inteira, mas com o critério trocado por outro."""
-    everything = {w for u in candidate for w in u.words}
+    tokens_of = [re.findall(r"[\w%]+", u.norm) for u in candidate]
+    with_run: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    for position, tokens in enumerate(tokens_of):
+        for run in _runs(tokens):
+            with_run[run].append(position)
     violations = []
     for unit in original:
         if unit.heading or len(unit.words) < 4:
             continue
         tokens = re.findall(r"[\w%]+", unit.norm)
-        for other in candidate:
-            matcher = SequenceMatcher(None, tokens, re.findall(r"[\w%]+", other.norm), autojunk=False)
+        for position in sorted({p for run in _runs(tokens) for p in with_run.get(run, ())}):
+            matcher = SequenceMatcher(None, tokens, tokens_of[position], autojunk=False)
             blocks = matcher.get_matching_blocks()
             run = max(b.size for b in blocks)
-            if run < 5:
-                continue
             copied = _content_words(" ".join(t for b in blocks for t in tokens[b.a:b.a + b.size]))
             rest = [w for w in unit.words[1:] if w not in copied]
-            lost = [w for w in rest if not _found(w, everything)]
-            # Uma palavra só pode ser sinônimo desconhecido: exige cópia mais longa do resto da frase.
-            enough = len(lost) >= 3 or (lost and run >= 0.6 * len(tokens))
+            lost = [w for w in rest if not index.has(w) and w not in lex.LIGHT_VERBS]
+            # Uma palavra só pode ser sinônimo desconhecido: exige cópia mais longa do resto e, no lugar dela,
+            # um trecho do mesmo tamanho; um trecho maior detalha ("neste formato" → "em JSON com os campos ...").
+            # "dar o saldo" no lugar de "informar o saldo" também não diz outra coisa.
+            edits = [(tokens[a:b], tokens_of[position][c:d]) for op, a, b, c, d in matcher.get_opcodes() if op == "replace"]
+            same_size = [old for old, new in edits if len(new) <= len(old) + 2 and lex.LIGHT_VERBS.isdisjoint(new)]
+            replaced = " ".join(t for old in same_size for t in old)
+            enough = len(lost) >= 3 or (lost and run >= 0.6 * len(tokens) and set(lost) <= set(_content_words(replaced)))
             if enough and len(lost) > 0.6 * len(rest):
                 violations.append(Violation("critério trocado", unit.text, f"sumiu {', '.join(lost)}"))
                 break
     return violations
 
 
-def _check_conditions(original: list[_Unit], candidate: list[_Unit]) -> list[Violation]:
+def _runs(tokens: list[str]) -> set[tuple[str, ...]]:
+    return {tuple(tokens[i:i + _COPIED_RUN]) for i in range(len(tokens) - _COPIED_RUN + 1)}
+
+
+def _check_output_only(original: list[_Unit], candidate: list[_Unit]) -> list[Violation]:
+    """"Responda só X, e mais nada" em que a candidata não limita mais nada."""
+    asked = next((u for u in original if not u.heading and lex.OUTPUT_ONLY.search(u.norm)), None)
+    if not asked or any(u.has(lex.EXCLUSIVITY) or u.negative and u.has(lex.EXTRA_CONTENT) for u in candidate):
+        return []
+    if any(lex.OUTPUT_ONLY.search(u.norm) for u in candidate):
+        return []
+    return [Violation("exclusividade perdida", asked.text, "a resposta agora aceita acréscimo")]
+
+
+def _check_approval(original: list[_Unit], candidate_text: str) -> list[Violation]:
+    """Esperar a aprovação de alguém sumiu por completo."""
+    if lex.APPROVAL_SHOWN.search(lex.normalize(candidate_text)):
+        return []
+    asked = [u for u in original if not u.heading and lex.APPROVAL.search(u.norm) and lex.WAITS.search(u.norm)]
+    return [Violation("aprovação perdida", u.text, "ninguém mais precisa aprovar") for u in asked[:1]]
+
+
+def _check_conditions(original: list[_Unit], index: ConceptIndex) -> list[Violation]:
     """"Só faça X depois que Y" ou "antes de X, faça Y" em que a candidata não fala mais de Y."""
-    everything = {w for u in candidate for w in u.words}
     violations = []
     for unit in original:
         if unit.heading or unit.prohibits:
@@ -655,7 +1003,7 @@ def _check_conditions(original: list[_Unit], candidate: list[_Unit]) -> list[Vio
         if match := lex.ORDER[unit.lang].search(unit.norm):
             later = _content_words(match.group("o"))
             first = [w for w in unit.words if not _found(w, later)]
-            if len(first) >= 2 and sum(_found(w, everything) for w in first) < len(first) / 3:
+            if len(first) >= 2 and sum(index.has(w) for w in first) < len(first) / 3:
                 violations.append(Violation("pré-condição perdida", unit.text, "o que vinha antes sumiu"))
             continue
         if not (match := lex.ONLY_AFTER[unit.lang].search(unit.norm)):
@@ -663,7 +1011,7 @@ def _check_conditions(original: list[_Unit], candidate: list[_Unit]) -> list[Vio
         condition = match.group("o")
         action = _content_words(unit.norm.replace(condition, " "))
         words = [w for w in _content_words(condition) if not _found(w, action)]
-        if words and not any(_found(w, everything) for w in words):
+        if words and not any(index.has(w) for w in words):
             violations.append(Violation("pré-condição perdida", condition, "a ação não espera mais por isso"))
     return violations
 
@@ -681,8 +1029,9 @@ def _joined(norm: str) -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
     ]
 
 
-def _check_connectives(original: list[_Unit], candidate: list[_Unit]) -> list[Violation]:
+def _check_connectives(original: list[_Unit], candidate: list[_Unit], index: ConceptIndex) -> list[Violation]:
     """"A e B" que virou "A ou B": as duas exigências viraram uma só (ou o contrário)."""
+    joined = [[] if u.negative else _joined(u.norm) for u in candidate]
     violations = []
     for unit in original:
         # Com negação ("nem A nem B") ou numa condição ("se pedir A ou B"), "e" e "ou" podem dizer o mesmo.
@@ -690,11 +1039,11 @@ def _check_connectives(original: list[_Unit], candidate: list[_Unit]) -> list[Vi
             continue
         for token, before, after in _joined(lex.CONDITIONAL[unit.lang].sub(" ", unit.norm)):
             same = opposite = False
-            for other in candidate:
-                for found, left, right in _joined(other.norm):
+            for position in np.flatnonzero((index.count(before) >= 2) & (index.count(after) >= 2)):
+                for found, left, right in joined[position]:
                     both = all(sum(_found(w, side) for w in words) >= 2 for words, side in ((before, left), (after, right)))
                     crossed = any(_found(w, right) for w in before) and any(_found(w, left) for w in after)
-                    if both and not crossed and not other.negative:
+                    if both and not crossed:
                         same |= found == token
                         opposite |= found == _AND_OR[token]
             if opposite and not same:
@@ -717,8 +1066,11 @@ def _check_opposites(original: list[_Unit], candidate: list[_Unit]) -> list[Viol
     return violations
 
 
-def _check_order(original: list[_Unit], candidate: list[_Unit], weights: dict[str, float]) -> list[Violation]:
+def _check_order(
+    original: list[_Unit], candidate: list[_Unit], index: ConceptIndex, weights: dict[str, float]
+) -> list[Violation]:
     """"Antes de X, faça Y" em que os passos da candidata fazem X e só depois Y."""
+    listed = np.array([u.listed for u in candidate], dtype=bool)
     violations = []
     for unit in original:
         match = None if unit.heading else lex.ORDER[unit.lang].search(unit.norm)
@@ -728,12 +1080,11 @@ def _check_order(original: list[_Unit], candidate: list[_Unit], weights: dict[st
         earlier = tuple(w for w in unit.words if w not in later)
         if not later or not earlier:
             continue
-        earlier_scores = [_share(earlier, u, weights) if u.listed else 0.0 for u in candidate]
-        best = max(earlier_scores, default=0.0)
-        if best < 0.5:
+        earlier_scores = index.coverage(earlier, weights) * listed
+        if best(earlier_scores) < 0.5:
             continue
-        position = earlier_scores.index(best)
-        laters = [i for i, u in enumerate(candidate) if i != position and u.listed and _share(later, u, weights) >= 0.5]
+        position = int(earlier_scores.argmax())
+        laters = [i for i in np.flatnonzero((index.coverage(later, weights) >= 0.5) & listed) if i != position]
         if not laters or laters[-1] > position:
             continue
         if not any(u.has(lex.CONDITION) for u in candidate[laters[-1]:position + 1]):
@@ -741,42 +1092,101 @@ def _check_order(original: list[_Unit], candidate: list[_Unit], weights: dict[st
     return violations
 
 
-def _share(words: tuple[str, ...], unit: _Unit, weights: dict[str, float]) -> float:
-    total = sum(weights.get(w, 1.0) for w in words)
-    return sum(weights.get(w, 1.0) for w in words if _found(w, unit.words)) / total
+def _check_step_order(
+    original: list[_Unit], candidate: list[_Unit], index: ConceptIndex, weights: dict[str, float]
+) -> list[Violation]:
+    """Passos numerados que a candidata também numera, mas em outra ordem."""
+    numbered = np.array([bool(u.step) for u in candidate], dtype=bool)
+    if numbered.sum() < 2 or not original:
+        return []
+    ordered = False
+    previous: list[tuple[_Unit, np.ndarray, int]] = []  # passos já vistos e onde cada um está na candidata
+    for before, unit in pairwise([original[0], *original]):
+        if not unit.step:
+            continue
+        if unit.step == 1:
+            ordered, previous = bool(lex.SEQUENCE.search(before.norm)), []
+        scores = index.coverage(unit.words, weights)
+        position = int(scores.argmax())
+        if not ordered or scores[position] < SAME_RULE_COVERAGE or not numbered[position]:
+            continue
+        for first, earlier, found in previous:
+            # Cada passo fala só de si, e os dois estão na mesma lista da candidata.
+            if found <= position or max(best(earlier[:position + 1]), scores[found]) >= 0.4:
+                continue
+            steps = [u.step for u in candidate[position:found + 1] if u.step]
+            if steps == list(range(steps[0], steps[0] + len(steps))):
+                detail = f"agora vem depois de \"{candidate[position].text[:80]}\""
+                return [Violation("ordem trocada", first.text, detail)]
+        previous.append((unit, scores, position))
+    return []
+
+
+# ── troca de idioma ──────────────────────────────────────────────────────────
+
+def _check_translation(original: list[_Unit], candidate: list[_Unit], index: ConceptIndex) -> list[Violation]:
+    """Proibição sem correspondente na candidata, que está em outro idioma."""
+    limited = np.array([_is_limited(u) for u in candidate], dtype=bool)
+    prohibitions = [u for u in original if u.prohibits]
+    if sum(u.prohibits for u in candidate) >= len(prohibitions):
+        return []
+    lost = [u for u in prohibitions if not (limited & (index.count(u.words) > 0)).any()]
+    return [Violation("proibição perdida", u.text, "não aparece na tradução") for u in lost]
 
 
 # ── API ──────────────────────────────────────────────────────────────────────
 
+@lru_cache(maxsize=512)
 def check_preservation(original: str, candidate: str) -> PreservationResult:
     """Compara a skill original com a candidata e lista as exigências perdidas."""
     if not original.strip() or original.strip() == candidate.strip():
         return PreservationResult()
-    lang, candidate_lang = lex.language(original), lex.language(candidate)
-    source, target = _units(original, lang), _units(candidate, candidate_lang)
-    violations = _check_literals(original, candidate)
+    lang, candidate_lang = lex.languages(original, candidate)
+    rules_text = without_samples(original, candidate)
+    source, target = _units(rules_text, lang), _units(candidate, candidate_lang, read_all=True)
+    index = ConceptIndex([u.words for u in target])
+    rewritten = _is_rewrite(source, candidate)
+    violations = _check_literals(rules_text, candidate)
+    violations += _check_fields(original, candidate)
+    violations += _check_dates(source, candidate)
     violations += _check_numbers(source, target, candidate)
     violations += _check_format(source, candidate)
-    if lang == candidate_lang:
+    if lang != candidate_lang:
         # Comparar palavras só faz sentido no mesmo idioma; o que vem antes vale em qualquer um.
-        weights = _weights(source)
-        violations += _check_fixed_answers(original, candidate)
-        violations += _drop_paraphrased(_check_rules(source, target, weights), source, target)
-        violations += _check_conditions(source, target)
-        violations += _check_connectives(source, target)
-        violations += _check_opposites(source, target)
-        violations += _check_softening(source, target, weights)
-        violations += _check_waivers(source, target)
-        violations += _check_freedom(source, target)
-        violations += _check_swaps(source, target)
-        violations += _check_order(source, target, weights)
-    if len(violations) == 1 and violations[0].kind in _WEAK_EVIDENCE and _is_rewrite(source, candidate):
-        return PreservationResult()
-    return PreservationResult(violations)
+        if not lex.LANGUAGE_NAME[candidate_lang].search(lex.normalize(original)):
+            violations.append(Violation("idioma trocado", original.strip().splitlines()[0], "a original não pede a troca"))
+        violations += _drop_paraphrased(_check_translation(source, target, index), source, target, rewritten)[0]
+        return PreservationResult(tuple(violations))
+    weights = _weights(source)
+    violations += _check_changed_numbers(source, target, index, weights)
+    violations += _check_fixed_answers(original, candidate)
+    lost_rules, compared = _drop_paraphrased(_check_rules(source, target, index, weights), source, target, rewritten)
+    violations += lost_rules
+    violations += _check_conditions(source, index)
+    violations += _check_output_only(source, target)
+    violations += _check_approval(source, candidate)
+    violations += _check_connectives(source, target, index)
+    violations += _check_opposites(source, target)
+    violations += _check_softening(source, target, index, weights)
+    violations += _check_waivers(source, target)
+    violations += _check_freedom(source, target)
+    violations += _check_swaps(source, target, index)
+    violations += _check_order(source, target, index, weights)
+    violations += _check_step_order(source, target, index, weights)
+    if all(v.kind in _WEAK_EVIDENCE for v in violations) and rewritten:
+        rules = [u for u in source if _is_checked(u)]
+        short = {u.text for u in rules if len(u.words) <= 2}
+        if compared and len(violations) == 1 < len(rules) and violations[0].requirement in short:
+            return PreservationResult()
+        if not compared and len(violations) < len(rules) and len(violations) <= len(rules) // 2:
+            return PreservationResult()
+    return PreservationResult(tuple(violations))
 
 
-# Numa reescrita completa, uma única regra afirmativa sem palavra em comum é mais paráfrase do que perda.
-_WEAK_EVIDENCE = ("regra perdida", "passo perdido")
+# Numa reescrita completa, uma única regra de duas palavras ("Use tom encorajador") que nem o modelo de
+# embeddings reconhece é mais paráfrase do que perda: há pouco texto para comparar. Sem o modelo, nenhuma
+# paráfrase é reconhecida, e só a perda da maioria das regras conta.
+_WEAK_EVIDENCE = ("regra perdida", "passo perdido", "instrução perdida")
 
 
 def _is_rewrite(original: list[_Unit], candidate: str) -> bool:

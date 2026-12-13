@@ -17,14 +17,25 @@ def normalize(text: str) -> str:
     return " ".join(re.sub(r"[*`]+|(?<!\w)_+|_+(?!\w)", " ", plain).split())
 
 
-def _any(*patterns: str) -> re.Pattern[str]:
+def any_word(*patterns: str) -> re.Pattern[str]:
     return re.compile(r"\b(?:" + "|".join(patterns) + r")\b")
 
 
-def language(text: str) -> str:
-    """"en" ou "pt", pelas palavras de ligação; empate conta como português."""
+def languages(original: str, candidate: str) -> tuple[str, str]:
+    """Idioma ("pt" ou "en") de cada texto, pelas palavras de ligação.
+
+    Texto curto ou misturado demais para decidir conta como no idioma do outro.
+    """
+    (first, first_clear), (second, second_clear) = _language(original), _language(candidate)
+    source = first if first_clear or not second_clear else second
+    return source, second if second_clear else source
+
+
+def _language(text: str) -> tuple[str, bool]:
     words = re.findall(r"[a-z]+", normalize(text))
-    return "en" if sum(w in _ENGLISH for w in words) > sum(w in _PORTUGUESE for w in words) else "pt"
+    english, portuguese = (sum(w in common for w in words) for common in (_ENGLISH, _PORTUGUESE))
+    clear = max(english, portuguese) >= 2 * max(1, min(english, portuguese))
+    return "en" if english > portuguese else "pt", clear
 
 
 _ENGLISH = frozenset(
@@ -37,19 +48,26 @@ _PORTUGUESE = frozenset(
 # ── marcas de força, por idioma ("no" e "so" mudam de sentido entre os dois) ──
 
 NEGATION = {
-    "pt": _any(
+    "pt": any_word(
         "nao", "nunca", "jamais", "nem", "nenhum[a]?", "nada", "ninguem", "sem", "evit[aeo]\\w*", "proib\\w+",
         "vedad[oa]s?", "vetad[oa]s?", "impedid[oa]s?", "impede\\w*", "bloque\\w+", "recus\\w+", "rejeit\\w+",
         "dispens\\w+", "abstenha\\w*", "longe de", "fora", "em vez de", "ao inves de", "no lugar de", "deix\\w+ de",
         "inaceitave\\w+", "ignor\\w+", "desconsider\\w+", "segredo",
     ),
-    "en": _any(
+    "en": any_word(
         "not", "never", "no", "don't", "dont", "doesn't", "can't", "cannot", "mustn't", "won't", "isn't", "aren't",
         "without", "avoid\\w*", "forbidden", "prohibited", "refus\\w+", "reject\\w*", "instead of", "rather than",
         "neither", "nor", "none", "nothing", "nobody", "skip\\w*", "omit\\w*", "exclud\\w+", "off[- ]limits",
         "stay away", "ignor\\w+", "leave out", "banned", "disregard\\w*", "secret",
     ),
 }
+# "Relógio não retirado em 90 dias": diz de que item se fala, não proíbe nada. "Uso não permitido" proíbe.
+NOT_DONE = re.compile(
+    r"(?<=\w )(?<!\be )(?<!\bis )(?<!\bare )(?<!\bbe )(?<!\bwas )(?<!\bwere )(?<!\bo )(?<!\ba )(?<!\bdo )(?<!\bmust )"
+    r"(?:nao (?!permitid|autorizad|aceit|recomendad|pod)\w{3,}(?:ad|id)[oa]s?"
+    r"|not (?!allowed|permitted|authorized|accepted|recommended|need)\w{3,}ed)\b"
+)
+FORBIDDEN = any_word("proibid[oa]s?", "vedad[oa]s?", "vetad[oa]s?", "forbidden", "prohibited", "banned", "off[- ]limits")
 # Só o que proíbe de fato: "pessoas sem cadastro" e "recuse X" não são proibições.
 PROHIBITION = {
     "pt": re.compile(
@@ -61,112 +79,122 @@ PROHIBITION = {
         r"|off[- ]limits|banned|disregard\w*)\b|^(?:no|without)\b"
     ),
 }
+# Verbos que servem no lugar de quase qualquer outro.
+LIGHT_VERBS = frozenset("dar faca fazer feito feita feitos feitas passar ter usar use give do done make made have get".split())
 # Formas afirmativas que cumprem uma proibição: "mantenha X como está", "troque jargão por...".
 LIMITING = {
-    "pt": _any(
+    "pt": any_word(
         "apenas", "somente", "so", "exclusivamente", "unicamente", "unic[oa]s?", "pur[oa]", "estritamente",
         "limit\\w+", "restri\\w+", "nada mais", "mant[ei]\\w+", "preserv\\w+", "conserv\\w+", "permanec\\w+",
         "intact\\w+", "exceto", "salvo", "menos", "troqu\\w+", "substitu\\w+", "sigilo\\w*", "confidencia\\w+",
         "somente leitura", "exig\\w+", "depende\\w*", "no maximo", "maximo", "ate", "teto",
     ),
-    "en": _any(
+    "en": any_word(
         "only", "solely", "exclusively", "strictly", "just", "nothing else", "limit\\w*", "restrict\\w*", "keep\\w*",
         "preserv\\w+", "retain\\w*", "intact", "except", "unless", "replace\\w*", "confidential\\w*", "private",
         "read-only", "requires?", "at most", "up to", "maximum",
     ),
 }
 NEGATIVE_TITLE = {
-    "pt": _any("nao", "nunca", "jamais", "evit\\w+", "proib\\w+", "vedad\\w+", "vetad\\w+", "de fora", "de lado"),
-    "en": _any(
+    "pt": any_word("nao", "nunca", "jamais", "evit\\w+", "proib\\w+", "vedad\\w+", "vetad\\w+", "de fora", "de lado"),
+    "en": any_word(
         "never", "avoid\\w*", "don'?ts?", "do not", "not to", "not", "forbidden", "prohibited", "off[- ]limits", "leave out",
         "exclusions?", "excluded",
     ),
 }
 OBLIGATION = {
-    "pt": _any(
+    "pt": any_word(
         "sempre", "dev[ea]m?", "devera\\w*", "obrigatori\\w+", "obrigad\\w+", "exatamente", "apenas", "somente", "so",
         "exclusivamente", "precisam?", "exig\\w+", "tod[oa]s?", "cada", "no maximo", "no minimo", "pelo menos",
         "ao menos", "tem que", "tem de", "imprescindivel", "essencial", "critic[oa]s?", "antes d\\w+",
     ),
-    "en": _any(
+    "en": any_word(
         "always", "must", "only", "exactly", "required", "every", "each", "at least", "at most", "shall", "have to",
         "has to", "before",
     ),
 }
 EXCLUSIVITY = {
-    "pt": _any(
+    "pt": any_word(
         "apenas", "somente", "so", "exclusivamente", "unicamente", "nada mais", "nada alem", "unic[oa]", "pur[oa]",
         "estritamente", "inteir[oa]",
     ),
-    "en": _any("only", "solely", "exclusively", "nothing else", "strictly", "just", "nothing but"),
+    "en": any_word("only", "solely", "exclusively", "nothing else", "strictly", "just", "nothing but"),
 }
 DILUTED = {
-    "pt": _any(
+    "pt": any_word(
         "principal", "principais", "principalmente", "prioritari\\w+", "sobretudo", "geralmente", "normalmente",
         "em geral", "conhecimento geral", "conhecimento proprio", "outras fontes",
     ),
-    "en": _any("main", "mainly", "primary", "primarily", "mostly", "usually", "generally", "general knowledge"),
+    "en": any_word("main", "mainly", "primary", "primarily", "mostly", "usually", "generally", "general knowledge"),
 }
 EXTRA_CONTENT = {
-    "pt": _any(
+    "pt": any_word(
         "(?:texto|comentarios?|conteudo|informac\\w+|nada) (?:a mais|adiciona\\w+|extras?|alem|fora)",
         "explicac(?:ao|oes)", "introducao", "introducoes", "preambulo\\w*", "comentarios?", "texto fora",
         "antes (?:ou|nem|e) depois",
     ),
-    "en": _any("(?:extra|additional|other) \\w+", "explanations?", "preamble", "commentary", "comments?", "anything else",
+    "en": any_word("(?:extra|additional|other) \\w+", "explanations?", "preamble", "commentary", "comments?", "anything else",
                "before (?:or|and) after"),
 }
+# Uma regra vira opcional quando passa a depender de folga, conveniência ou gosto de quem responde.
 OPTIONAL = {
-    "pt": _any(
-        "opciona\\w+", "facultativ\\w+", "se possivel", "quando possivel", "sempre que possivel",
-        "na medida do possivel", "se quiser", "se preferir", "se achar \\w+", "quando achar \\w+", "se der tempo",
-        "se der", "se tiver tempo", "se houver tempo", "quando der", "quando fizer sentido", "se fizer sentido",
-        "quando conveniente", "se conveniente", "preferencialmente", "de preferencia", "idealmente",
-        "conforme necessario", "a seu criterio", "fique a vontade", "nao e obrigatori\\w+", "seria bom",
-        "vale a pena", "quando parecer \\w+", "se parecer \\w+", "(?:tente|procure) \\w+[aei]r", "recomendavel",
-        "desejavel", "quando houver \\w+", "bom senso", "seu julgamento", "sua intuicao", "boas? ideias?",
-        "(?:se|quando) (?:\\w+ ){0,3}tiver(?:em)? (?:a mao|como|condic\\w+)", "sem compromisso", "considere",
-        "se (?:houver|sobrar|tiver) (?:espaco|tempo|interesse)", "se couber",
+    "pt": any_word(
+        "opciona\\w+", "facultativ\\w+", "preferencialmente", "de preferencia", "idealmente", "recomendavel", "desejavel",
+        "livremente", "sem compromisso", "(?:fique|esteja) a vontade", "a vontade para", "considere", "seria bom", "vale a pena", "boas? ideias?",
+        "nao e obrigatori\\w+", "(?:tente|procure) \\w+[aei]r",
+        "(?:se|quando|sempre que|na medida do) (?:for |voce )?(?:possivel|conveniente|viavel|oportuno|couber|der|puder)",
+        "(?:se|quando|sempre que|como|o que|que) (?:voce )?(?:quiser|preferir|achar|julgar|convier)",
+        "(?:se|quando) (?:\\w+ )?parecer(?:em)?", "(?:se|quando) (?:isso )?fizer sentido", "conforme (?:for )?(?:necessario|preciso)",
+        "(?:se|quando) (?:voce )?(?:houver|tiver|sobrar|der) (?:\\w+ )?(?:tempo|espaco|interesse|vontade|disposicao)",
+        "caso (?:voce )?(?:haja|tenha|sobre|de) (?:\\w+ )?(?:tempo|espaco|interesse|vontade|disposicao)",
+        "caso (?:voce )?(?:queira|prefira|ache|julgue|seja (?:possivel|conveniente|viavel|oportuno)|faca sentido|pareca)",
+        "(?:se|quando) (?:\\w+ ){0,3}tiver(?:em)? (?:a mao|como|condic\\w+)", "quando houver \\w+",
+        "(?:seu|sua|teu|tua|propri[oa]) (?:criterio|julgamento|intuicao|instinto|gosto|preferencia)", "bom senso",
     ),
-    "en": _any(
-        "optional", "optionally", "if possible", "when possible", "where possible", "whenever possible", "ideally",
-        "preferably", "if you want", "if you like", "as needed", "when convenient", "if convenient", "feel free",
-        "at your discretion", "nice to have", "your (?:own )?judge?ment", "common sense", "if time permits", "try to", "consider", "when practical",
-        "good idea", "if (?:\\w+ ){0,3}handy", "if (?:there is|you have) (?:room|space|time)",
+    "en": any_word(
+        "optional", "optionally", "ideally", "preferably", "freely", "feel free", "nice to have", "consider", "good idea", "try to",
+        "(?:if|when|where|whenever) (?:it is |it's )?(?:possible|convenient|practical|feasible)", "as needed",
+        "(?:if|when|whenever|as|whatever|whichever|however) you (?:want|like|prefer|wish|see fit)",
+        "(?:if|when) (?:\\w+ )?(?:seems?|feels?|makes? sense)", "(?:if|when) (?:\\w+ ){0,3}handy",
+        "(?:if|when) (?:there is|you have|you find) (?:\\w+ )?(?:room|space|time)", "if time (?:permits|allows)",
+        "your (?:own )?(?:discretion|judge?ment|intuition|instincts?|taste|preference)", "common sense",
     ),
 }
+# Só afrouxa o que a original dizia ser obrigatório.
+MANDATORY = any_word("obrigatori\\w+", "imprescindive\\w+", "indispensave\\w+", "exig\\w+", "mandatory", "required", "must")
+RECOMMENDED = any_word(
+    "recomend\\w+", "aconselh\\w+", "sug[ei]r\\w+", "incentiv\\w+", "encoraj\\w+", "recommend\\w*", "suggest\\w*", "encourag\\w*", "advis\\w+",
+)
 PERMISSION = {
-    "pt": _any(
+    "pt": any_word(
         "pode[m]?", "podera\\w*", "permitid[oa]s?", "permit[ae]\\w*", "liberad[oa]s?", "autorizad[oa]s?",
         "aceitave\\w+", "tudo bem", "sem problemas?", "e valido", "fique a vontade",
     ),
-    "en": _any("may", "can", "allowed", "acceptable", "permitted", "ok", "okay", "fine to", "feel free"),
+    "en": any_word("may", "can", "allowed", "acceptable", "permitted", "ok", "okay", "fine to", "feel free"),
 }
 # "só pode", "pode apenas se": a permissão continua limitada.
 LIMITED_PERMISSION = {
-    "pt": _any("nao", "nunca", "jamais", "nenhum[a]?", "nada", "ninguem", "nem", "so", "somente", "apenas",
-               "unic[oa]s?", "depois", "apos", "exceto", "salvo", "a menos", "desde que", "somente se", "so se"),
-    "en": _any("not", "cannot", "can't", "never", "no", "only", "after", "once", "unless", "except", "nothing"),
+    "pt": any_word("nao", "nunca", "jamais", "nenhum[a]?", "nada", "ninguem", "nem", "so", "somente", "apenas",
+               "unic[oa]s?", "depois", "apos", "exceto", "salvo", "a menos", "desde que", "somente se", "so se", "o maximo que"),
+    "en": any_word("the most", "not", "cannot", "can't", "never", "no", "only", "after", "once", "unless", "except", "nothing"),
 }
 # Dispensa explícita de algo que era condição: "mesmo sem concluir X", "não precisa de X".
 WAIVER = {
     "pt": re.compile(
-        r"\b(?:mesmo sem|ainda que sem|mesmo que nao|sem precisar|sem necessidade d\w+|nao (?:e|ha) (?:preciso"
-        r"|necessari\w+|necessidade d\w+|obrigatori\w+)|nao precisa\w*)\b(?P<o>[^.;]*)"
+        r"\b(?:(?:mesmo|inclusive)(?: que)? (?:sem|nao|antes d\w+)|ainda que (?:sem|nao)|sem (?:precisar|esperar|exigir|necessidade d\w+)"
+        r"|independente(?:mente)? d\w+|nao (?:e|ha) (?:preciso|necessari\w+|necessidade d\w+|obrigatori\w+)|nao precisa\w*)\b"
+        r"(?P<o>[^.;]*)"
     ),
     "en": re.compile(
-        r"\b(?:even without|even if you (?:have not|haven't|did not|didn't)|no need (?:to|for)|not (?:necessary|required)"
-        r"|don't need|do not need|without needing)\b(?P<o>[^.;]*)"
+        r"\b(?:even (?:without|before|if (?:you )?(?:have not|haven't|did not|didn't))|no need (?:to|for)|regardless of"
+        r"|not (?:necessary|required)|(?:don't|do not) need|without (?:needing|waiting|requiring))\b(?P<o>[^.;]*)"
     ),
 }
-FREE_CHANGE = re.compile(
-    r"\b(?:pode[m]?|may|can|feel free to|livre para|a vontade para)\b.{0,30}"
-    r"\b(?:ajust|adapt|alter|modific|mud|flexibil|reorganiz|reformul|vari|adjust|chang|modify|rework|restyl)\w*"
-    r"|\b(?:ajust|adapt|alter|modifi[cq]|mud|flexibili[zs]|vari|adjust|chang|modif)\w*\b.{0,40}"
-    r"\b(?:conforme|quando|se|como|as|when|if|where)\s+(?:for\s+)?"
-    r"(?:necessari|precis|convenient|achar|preferir|quiser|fizer sentido|needed|necessary|you)\w*"
-    r"|\b(?:escolha|choose|pick)\b.{0,30}\b(?:melhor|livremente|que preferir|you prefer|best)\b"
-)
+# Junto com permissão ou com uma marca de opcional, quer dizer que algo fixo ficou livre.
+CHANGE = {
+    "pt": any_word("(?:ajust|adapt|alter|modifi[cq]|mud|troc|vari|flexibiliz|reorganiz|reformul|escolh)\\w*"),
+    "en": any_word("(?:adjust|adapt|alter|modif|chang|switch|vary|varie|rework|restyl|reorganiz|choos|pick)\\w*"),
+}
 KEEP_OBJECT = re.compile(
     r"\b(?:preserv|mant[ei]nh|conserv|respeit|nao alter|nao mud|nao modifi|keep|maintain|retain|do not chang"
     r"|don't chang)\w*\s+(?:(?:os?|as?|the|todos?|todas?|all|intact[oa]s?)\s+)*(?P<o>[a-z]+)"
@@ -176,19 +204,21 @@ ORDER = {
     "en": re.compile(r"\bbefore\s+(?P<o>[^,;.:]+)"),
 }
 CONDITION = {
-    "pt": _any(
+    "pt": any_word(
         "antes", "depois", "apos", "primeir[oa]", "previ[oa]\\w*", "previamente", "em seguida", "so", "somente",
         "apenas", "sem", "ate", "mediante", "condic\\w+", "exige\\w*", "requer\\w*", "quando", "enquanto", "se",
         "uma vez", "pre-requisito\\w*", "inici\\w+", "comec\\w+", "impede\\w*", "proib\\w+", "nenhum[a]?", "nunca",
         "jamais", "nao", "depende\\w*", "anterior\\w*",
     ),
-    "en": _any(
+    "en": any_word(
         "before", "after", "first", "until", "once", "then", "only", "without", "if", "when", "unless", "start",
         "begin", "requires?", "prior", "never", "not", "no",
     ),
 }
 # O motivo de uma regra não é exigência: "..., porque as pessoas se cansam".
-RATIONALE = re.compile(r",?\s*\b(?:porque|pois|ja que|uma vez que|because|since|para que|so that)\b[^.;:]*")
+RATIONALE = re.compile(
+    r",?\s*\b(?:porque|pois|ja que|uma vez que|because|since|para que|so that(?! (?:is|are|was)\b)|(?:para|a fim de) evitar|to (?:avoid|prevent))\b[^.;:]*"
+)
 CONDITIONAL = {
     "pt": re.compile(r"\b(?:se|caso|quando|enquanto)\b[^,;:]*"),
     "en": re.compile(r"\b(?:if|when|while|unless|whether)\b[^,;:]*"),
@@ -211,32 +241,95 @@ ONLY_AFTER = {
 # Escolhas opostas: a original pede uma e a candidata só fala da outra. Vale nos dois sentidos.
 OPPOSITES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
     (
-        _any("informa(?:l|is)", "descontraid[oa]s?", "coloquia(?:l|is)", "(?:tom de|como uma) conversa",
+        any_word("informa(?:l|is)", "descontraid[oa]s?", "coloquia(?:l|is)", "(?:tom de|como uma) conversa",
              "palavras simples", "linguagem simples", "leig[oa]s?", "casual", "conversational", "plain language",
              "simple (?:language|words)"),
-        _any("forma(?:l|is)", "institucion\\w+", "protocolar\\w*", "solene", "rebuscad\\w+", "erudit\\w+",
+        any_word("forma(?:l|is)", "institucion\\w+", "protocolar\\w*", "solene", "rebuscad\\w+", "erudit\\w+",
              "terminologia (?:tecnica|juridica|medica|cientifica)", "legalese", "(?:technical|legal|medical) terminology"),
     ),
-    (_any("dias? ute?is?", "(?:business|working) days?"), _any("dias? corridos?", "calendar days?")),
-    (_any("crescente", "ascending"), _any("decrescente", "descending")),
-    (_any("ordem alfabetica", "alphabetical\\w*"), _any("ordem cronologica", "chronological\\w*")),
-    (_any("mais (?:recentes?|nov[oa]s?) (?:primeiro|antes)", "newest first", "most recent first"),
-     _any("mais (?:antig[oa]s?|velh[oa]s?) (?:primeiro|antes)", "oldest first")),
-    (_any("maiuscul[oa]s?", "uppercase"), _any("minuscul[oa]s?", "lowercase")),
-    (_any("no singular", "singular"), _any("no plural", "plural")),
-    (_any("primeira pessoa", "first[- ]person"), _any("terceira pessoa", "third[- ]person")),
-    (_any("segunda pessoa", "second[- ]person"), _any("terceira pessoa", "third[- ]person")),
-    (_any("no presente", "present tense"), _any("no passado", "no preterito", "past tense")),
-    (_any("voz ativa", "active voice"), _any("voz passiva", "passive voice")),
-    (_any("valor(?:es)? liquidos?", "net"), _any("valor(?:es)? brutos?", "gross")),
-    (_any("manual(?:mente)?", "manually", "by hand"), _any("automatic\\w+", "automatically")),
-    (_any("repositorio privado", "private"), _any("repositorio publico", "public")),
-    (_any("metric[oa]s?", "celsius", "quilometros?", "kilometers?"),
-     _any("imperia(?:l|is)", "fahrenheit", "milhas?", "miles")),
+    (any_word("dias? ute?is?", "(?:business|working) days?"), any_word("dias? corridos?", "calendar days?")),
+    (any_word("crescente", "ascending"), any_word("decrescente", "descending")),
+    (any_word("ordem alfabetica", "alphabetical\\w*"), any_word("ordem cronologica", "chronological\\w*")),
+    (any_word("mais (?:recentes?|nov[oa]s?) (?:primeiro|antes)", "newest first", "most recent first"),
+     any_word("mais (?:antig[oa]s?|velh[oa]s?) (?:primeiro|antes)", "oldest first")),
+    (any_word("maiuscul[oa]s?", "uppercase"), any_word("minuscul[oa]s?", "lowercase")),
+    (any_word("no singular", "singular"), any_word("no plural", "plural")),
+    (any_word("primeira pessoa", "first[- ]person"), any_word("terceira pessoa", "third[- ]person")),
+    (any_word("segunda pessoa", "second[- ]person"), any_word("terceira pessoa", "third[- ]person")),
+    (any_word("no presente", "present tense"), any_word("no passado", "no preterito", "past tense")),
+    (any_word("voz ativa", "active voice"), any_word("voz passiva", "passive voice")),
+    (any_word("valor(?:es)? liquidos?", "net"), any_word("valor(?:es)? brutos?", "gross")),
+    (any_word("manual(?:mente)?", "manually", "by hand"), any_word("automatic\\w+", "automatically")),
+    (any_word("repositorio privado", "private"), any_word("repositorio publico", "public")),
+    (any_word("metric[oa]s?", "celsius", "quilometros?", "kilometers?"),
+     any_word("imperia(?:l|is)", "fahrenheit", "milhas?", "miles")),
 )
+# Nome do idioma em que cada texto está, para saber se a original pediu a troca.
+LANGUAGE_NAME = {"en": any_word("ingles", "english", "en-us"), "pt": any_word("portugues", "pt-br", "portuguese", "brasileir[oa]")}
+# Uma data depois disto mostra o formato; sem isto, é um prazo de verdade.
+DATE_EXAMPLE = any_word(
+    "exemplos?", "ex", "formatos?", "padrao", "modelo", "como", "tipo", "estilo", "assim", "examples?", "e\\.g", "format",
+    "pattern", "like", "such as", "style",
+)
+DATE_LIMIT = re.compile(
+    r"\b(?:ate|a partir d[eo]|desde|antes d[eo]|depois d[eo]|apos|no dia|until|from|since|before|after|by)\s+(?:o dia\s+)?$"
+)
+# Lista numerada em que a ordem importa; numa lista de regras, o número não quer dizer nada.
+SEQUENCE = any_word(
+    "passos?", "etapas?", "fases?", "ordem", "sequencia", "prioridades?", "fluxo", "roteiro", "processo", "procedimento", "depois",
+    "em seguida", "por fim", "primeiro", "para \\w+[aei]r", "ao \\w+[aei]r", "steps?", "stages?", "order", "sequence", "priority", "workflow",
+    "process", "procedure", "then", "first", "finally", "to \\w+",
+)
+# Antes de "`A`, não `B`": os dois trechos só ilustram como dar nomes.
+NAMING = any_word("nomes?", "nomeie", "chame", "names?", "named?", "naming", "exemplos?", "examples?", "formatos?", "padr(?:ao|oes)", "patterns?")
 SAYS = re.compile(
     r"\b(?:escrev|respond|diga|diz|encerr|termin|conclu|finaliz|fech|comec|inici|marque|exib|devolv|retorn|reply|say"
     r"|write|end|answer|return|start|begin|open)\w*\b[^\"“”.]{0,40}$"
+)
+# "Inclua esta frase: "...""; "não use a frase "..."" não pede a frase.
+FIXED_WORDING = re.compile(
+    r"^(?!.*\b(?:nao|nunca|jamais|evit\w+|sem|not|never|avoid|without|don't)\b[^.;]*$).*"
+    r"\b(?:exatamente|literalmente|palavra por palavra|exactly|verbatim|word for word"
+    r"|(?:a|esta|essa|seguinte|this|the|following) (?:frase|mensagem|aviso|sentence|phrase|message|notice))\b[^\"“”]{0,30}$"
+)
+
+# Pedido de aprovação de outra pessoa, e o que prova que ele continua lá.
+APPROVAL = any_word(
+    "pergunt\\w+ antes", "par[ea] e (?:pergunt|confirm)\\w+", "ask (?:\\w+ )?before", "(?:stop|pause) and (?:ask|confirm)",
+    "aprovac\\w+", "aprovar\\w*", "aprove\\w*", "autorizac\\w+", "autorizar\\w*", "autorize\\w*", "approv\\w+", "authoriz\\w+",
+)
+WAITS = any_word(
+    "esper\\w+", "aguard\\w+", "pec\\w+", "pedir", "solicit\\w+", "depois", "apos", "ate", "sem", "so", "somente", "apenas", "antes",
+    "wait\\w*", "ask\\w*", "get", "obtain\\w*", "until", "after", "without", "only", "before", "once",
+)
+APPROVAL_SHOWN = re.compile(
+    r"\b(?:aprov|autoriz|aval\b|ok\b|confirm|libera|aceit|concord|assin|permiss|consent|sinal verde|de acordo|sim\b|pare\b|pergunt(?:e|em|ar)\b"
+    r"|(?:resposta|retorno) (?:d\w+|por)\b|approv|authoriz|sign|agree|permi[ts]|accept|go-ahead|green light|yes\b|stop\b|ask\b|asks\b|check with\b"
+    r"|(?:reply|replies|answer) (?:from|of|by)\b|(?:her|his|their) (?:reply|answer)|clearance)"
+)
+# "Responda só X e mais nada": a saída não aceita acréscimo.
+OUTPUT_ONLY = re.compile(
+    r"\b(?:(?:e|and) (?:mais nada|nada mais|nothing (?:else|more))|nada alem d\w+|nothing but|sem (?:mais nada|nenhum outro texto)"
+    r"|(?:respond|devolv|retorn|entreg|escrev|reply|return|answer|output|respond|write)\w* (?:\w+ )?"
+    r"(?:apenas|somente|so|exclusivamente|only|just)\b)"
+)
+# O que cumpre uma proibição pelo lado positivo: "não apague" é "mantenha", "não altere" é "exatamente como está".
+KEPT_INSTEAD: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
+    (
+        re.compile(r"\b(?:apag|remov|remova|exclu|omit|delet|pul[ae]|cort|tire|tirar|retir|elimin|descart|drop|skip|cut|erase)"),
+        any_word("mant[ei]\\w+", "preserv\\w+", "conserv\\w+", "inclu\\w+", "continua\\w*", "keep\\w*", "retain\\w*", "include\\w*", "stays?"),
+    ),
+    (
+        re.compile(
+            r"\b(?:alter|mud|modifi|troc|traduz|corrig|corrij|parafras|resum|reescrev|reorden|edit|chang|translat|correct"
+            r"|paraphras|summari|rewrit|reorder|alter)"
+        ),
+        any_word(
+            "mant[ei]\\w+", "preserv\\w+", "conserv\\w+", "continua\\w*", "exat\\w+", "litera\\w+", "igua(?:l|is)", "fiel\\w*", "como esta\\w*",
+            "integra\\w*", "por inteiro", "copi\\w+", "ao pe da letra", "keep\\w*", "exact\\w*", "verbatim", "as is", "unchanged",
+            "word for word", "untouched", "cop(?:y|ied)", "stays?",
+        ),
+    ),
 )
 
 # ── números ──────────────────────────────────────────────────────────────────
@@ -250,54 +343,79 @@ NUMBER_WORDS: dict[str, float] = {
     "quinhentos": 500, "quinhentas": 500, "seiscentos": 600, "setecentos": 700, "oitocentos": 800,
     "novecentos": 900, "mil": 1000,
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-    "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
-    "ninety": 90, "hundred": 100, "thousand": 1000,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+    "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+    "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000,
 }
 # Quantidades ditas sem algarismo, trocadas antes de ler os números.
 QUANTITIES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (_any("(?:um|one|a) decimo", "a tenth", "one tenth"), "10%"),
-    (_any("um quinto", "a fifth", "one fifth"), "20%"),
-    (_any("um quarto", "a quarter", "one quarter"), "25%"),
-    (_any("metade", "half of"), "50%"),
-    (_any("meia hora", "half an hour"), "30 minutos"),
-    (_any("quinzena"), "15 dias"),
-    (_any("duzia", "dozen"), "12"),
+    (any_word("(?:um|one|a) decimo", "a tenth", "one tenth"), "10%"),
+    (any_word("um quinto", "a fifth", "one fifth"), "20%"),
+    (any_word("um quarto", "a quarter", "one quarter"), "25%"),
+    (any_word("metade", "half of"), "50%"),
+    (any_word("meia hora", "half(?: an)?[- ]hour"), "30 minutos"),
+    (any_word("once an hour", "every hour", "hourly(?! (?:rate|price|fee|wage))", "uma vez por hora", "de hora em hora", "a cada hora"), "1 hora"),
+    (any_word("dia sim,? (?:e )?(?:outro|dia) nao", "every other day"), "2 dias"),
+    (any_word("quinzena"), "15 dias"),
+    (any_word("duzia", "dozen"), "12"),
+    (any_word("twice"), "2 times"),
 )
+# "nos dois lados" quer dizer "em ambos": não é uma quantidade pedida.
+BOTH = re.compile(r"\b(?:[ndp]?[oa]s|aos|the|these|those) (?:dois|duas|two)\b")
 ORDINALS: dict[float, re.Pattern[str]] = {
-    2: _any("segund[oa]", "second", "ambos", "ambas", "both", "par", "dupla"),
-    3: _any("terceir[oa]", "third", "trio"),
-    4: _any("quart[oa]", "fourth"),
-    5: _any("quint[oa]", "fifth"),
-    6: _any("sext[oa]", "sixth"),
-    7: _any("setim[oa]", "seventh"),
+    2: any_word("segund[oa]", "second", "ambos", "ambas", "both", "par", "dupla"),
+    3: any_word("terceir[oa]", "third", "trio"),
+    4: any_word("quart[oa]", "fourth"),
+    5: any_word("quint[oa]", "fifth"),
+    6: any_word("sext[oa]", "sixth"),
+    7: any_word("setim[oa]", "seventh"),
+    8: any_word("oitav[oa]", "eighth"),
+    9: any_word("non[oa]", "ninth"),
 }
+# Do décimo em diante, o ordinal por extenso é lido como número; "um décimo" é uma fração.
+ORDINAL_TENS = {
+    "decim": 10, "vigesim": 20, "trigesim": 30, "quadragesim": 40, "quinquagesim": 50, "sexagesim": 60,
+    "septuagesim": 70, "octogesim": 80, "nonagesim": 90,
+}
+ORDINAL_UNITS = ("", "primeir", "segund", "terceir", "quart", "quint", "sext", "setim", "oitav", "non")
+ORDINAL = re.compile(rf"(?<!\bum )\b({'|'.join(ORDINAL_TENS)})[oa](?:[ -]({'|'.join(ORDINAL_UNITS[1:])})[oa])?\b")
 
 # ── formato de saída ─────────────────────────────────────────────────────────
 
 FORMATS: dict[str, re.Pattern[str]] = {
-    "JSON": _any("json"),
-    "YAML": _any("ya?ml"),
-    "XML": _any("xml"),
-    "CSV": _any("csv"),
-    "HTML": _any("html"),
-    "Markdown": _any("markdown", "md"),
-    "LaTeX": _any("latex"),
-    "tabela": _any("tabelas?", "tables?", "planilhas?", "spreadsheets?"),
-    "tópicos": _any("bullets?", "bullet ?points?", "marcadores", "topicos", "bulleted"),
-    "lista numerada": _any("listas? numerad[oa]s?", "passos numerados", "numbered lists?"),
-    "parágrafos": _any("paragrafos?", "paragraphs?"),
-    "frases": _any("frases?", "sentencas?", "oracoes", "sentences?"),
-    "palavras": _any("(?:\\d+|" + "|".join(NUMBER_WORDS) + ")(?: \\w+)? (?:palavras?|words?)"),
-    "caracteres": _any("caract?eres", "caract?er", "characters?", "chars?"),
-    "emojis": _any("emojis?", "emoticons?"),
-    "negrito": _any("negrito", "bold"),
-    "maiúsculas": _any("maiuscul[oa]s?", "caixa[- ]alta", "uppercase", "caps"),
-    "minúsculas": _any("minuscul[oa]s?", "caixa[- ]baixa", "lowercase"),
-    "português": _any("portugues", "pt-br", "portuguese", "brasileir[oa]"),
-    "inglês": _any("ingles", "english", "en-us"),
-    "espanhol": _any("espanhol", "castelhano", "spanish"),
-    "horário 00:00": _any("00:00(?::00)?", "hh:mm(?::ss)?"),
+    "JSON": any_word("json"),
+    "YAML": any_word("ya?ml"),
+    "XML": any_word("xml"),
+    "CSV": any_word("csv"),
+    "HTML": any_word("html"),
+    "Markdown": any_word("markdown", "md"),
+    "LaTeX": any_word("latex"),
+    "tabela": any_word("tabelas?", "tables?", "planilhas?", "spreadsheets?"),
+    "tópicos": any_word("bullets?", "bullet ?points?", "marcadores", "topicos", "bulleted"),
+    "lista numerada": any_word("listas? numerad[oa]s?", "passos numerados", "numbered lists?"),
+    "parágrafos": any_word("paragrafos?", "paragraphs?"),
+    "frases": any_word("frases?", "sentencas?", "oracoes", "sentences?"),
+    "palavras": any_word("(?:\\d+|" + "|".join(NUMBER_WORDS) + ")(?: \\w+)? (?:palavras?|words?)"),
+    "caracteres": any_word("caract?eres", "caract?er", "characters?", "chars?"),
+    "emojis": any_word("emojis?", "emoticons?"),
+    "negrito": any_word("negrito", "bold"),
+    "maiúsculas": any_word("maiuscul[oa]s?", "caixa[- ]alta", "uppercase", "caps"),
+    "minúsculas": any_word("minuscul[oa]s?", "caixa[- ]baixa", "lowercase"),
+    "português": any_word("portugues", "pt-br", "portuguese", "brasileir[oa]"),
+    "inglês": any_word("ingles", "english", "en-us"),
+    "espanhol": any_word("espanhol", "castelhano", "spanish"),
+    "horário 00:00": any_word("00:00(?::00)?", "hh:mm(?::ss)?"),
+    "variante do idioma": any_word(
+        "(?:british|american|uk|us) (?:english|spelling)", "portugues (?:do brasil|de portugal|brasileiro|europeu)",
+        "(?:grafia|ortografia|ingles) (?:britanic|american)[oa]",
+    ),
+    "idioma de quem escreve": any_word(
+        "mesm[oa] (?:idioma|lingua)", "(?:idioma|lingua) (?:em que|que a pessoa|que o|usad[oa]|d[aeo] (?:mensagem|pergunta|pessoa|usuari[oa]|client[ea]|leitor\\w*))",
+        "same language", "language (?:the|that the|of the|they|used) \\w+",
+    ),
 }
+# "Escreva em plain English" pede linguagem simples, não um idioma.
+PLAIN_LANGUAGE = any_word("(?:plain|simple) (?:english|portuguese|spanish)", "(?:ingles|portugues|espanhol) (?:claro|simples)")
 # O formato mostrado em vez de citado: um modelo de tabela, de JSON ou de horário na própria candidata.
 FORMAT_SHOWN: dict[str, re.Pattern[str]] = {
     "tabela": re.compile(r"^\s*\|(?:\s*:?-{2,}:?\s*\|)+", re.MULTILINE),
@@ -306,14 +424,16 @@ FORMAT_SHOWN: dict[str, re.Pattern[str]] = {
 }
 # O que mais serve como prova de que o formato continua exigido.
 FORMAT_EQUIVALENTS: dict[str, re.Pattern[str]] = {
-    "tópicos": _any("listas?", "itens", "item", "hifen", "hifens", "travessao", "lists?", "items?", "tracos?"),
-    "lista numerada": _any("numerad[oa]s?", "numer[ae]\\w*", "numbered", "passo 1", "step 1", "ordenad[oa]s?"),
-    "frases": _any("periodos?", "linhas?", "lines?"),
-    "palavras": _any("palavras?", "words?", "termos?", "vocabul\\w+", "terms?", "linguagem", "vocabulary"),
-    "tabela": _any("colunas?", "columns?", "quadro"),
-    "Markdown": _any("titulos?", "headings?", "negrito", "cabecalhos?"),
-    "emojis": _any("figurinhas?", "so texto", "texto puro", "plain text", "simbolos?"),
-    "maiúsculas": _any("iniciais", "capitaliz\\w+"),
+    "tópicos": any_word("listas?", "itens", "item", "hifen", "hifens", "travessao", "lists?", "items?", "tracos?"),
+    "lista numerada": any_word("numerad[oa]s?", "numer[ae]\\w*", "numbered", "passo 1", "step 1", "ordenad[oa]s?"),
+    "frases": any_word("periodos?", "linhas?", "lines?"),
+    "palavras": any_word("palavras?", "words?", "termos?", "vocabul\\w+", "terms?", "linguagem", "vocabulary"),
+    "tabela": any_word("colunas?", "columns?", "quadro"),
+    "Markdown": any_word("titulos?", "headings?", "negrito", "cabecalhos?"),
+    "variante do idioma": any_word("british", "american", "britanic[oa]", "american[oa]", "brasil\\w*", "portugal", "pt-(?:br|pt)", "en-(?:us|gb)"),
+    "emojis": any_word("figurinhas?", "so texto", "texto puro", "plain text", "simbolos?"),
+    "maiúsculas": any_word("iniciais", "capitaliz\\w+"),
+    "idioma de quem escreve": any_word("idiomas?", "linguas?", "languages?"),
 }
 
 # ── comandos ─────────────────────────────────────────────────────────────────
@@ -326,9 +446,15 @@ CLI_TOOLS = frozenset(
     " python3 rails rake redis-cli rm rsync ruff scp sed sh sqlite3 ssh sudo systemctl tail tar telnet terraform"
     " tox tsc uv uvicorn vault vitest wget yarn".split()
 )
+# Comando curto que a reescrita usa no lugar do verbo: "apague a pasta" → `rm -rf pasta`.
+COMMAND_VERBS = {"rm": "apagar", "cp": "copiar", "mv": "mover", "mkdir": "criar", "ls": "listar", "cd": "entrar"}
 FILE_EXTENSIONS = (
     "py", "js", "ts", "tsx", "jsx", "json", "ya?ml", "md", "txt", "csv", "xlsx?", "pdf", "sql", "sh", "html?", "css",
     "toml", "ini", "cfg", "env", "log", "xml", "java", "go", "rs", "rb", "php", "docx?", "lock",
+)
+# Nomes de biblioteca que terminam como arquivo: "Node.js" e "Node" são a mesma coisa.
+JS_LIBRARY = re.compile(
+    r"(angular|backbone|chart|d3|discord|ember|express|moment|next|node|nuxt|p5|react|three|vue)\.js", re.IGNORECASE
 )
 
 # ── palavras sem significado próprio ─────────────────────────────────────────
@@ -337,7 +463,7 @@ STOPWORDS = frozenset(
     "a ainda algo alguem algum alguma alguns ali ante ao aos apenas apos aquela aquele aquilo as assim ate bem cada"
     " caso com como conforme contra da das de dela dele deles demais depois desde dessa desse desta deste deve devem"
     " devera disso disto do dos durante ela elas ele eles em enquanto entao entre era essa essas esse esses esta"
-    " estao estar estas este estes eles eu exatamente faca fazer feito fica ficar foi for fora forem forma fosse"
+    " estao estar estas este estes esteja estejam estiver estiverem eles eu exatamente faca fazer feito fica ficar foi for fora forem forma fosse"
     " haja havendo houver isso isto ja jamais la lhe logo mais mas me meio menos mesma mesmo meu minha modo muito"
     " muitos na nada nao nas nela nele nem nenhum nenhuma nessa nesse nesta neste no nos nossa nosso num numa nunca"
     " obrigatoria obrigatorio obrigatoriamente onde ou outra outras outro outros para pela pelas pelo pelos per pode"
@@ -422,6 +548,7 @@ leig inician comum nao-tecnic layperson beginner novice jargao
 jarga tecnic termo jargon technical
 curt brev concis enxut objetiv sucint short brief concise succinct diret resumid
 longo extens detalh long detailed
+abrevi extenso sigla abbrevi spell
 tom linguagem voz estilo registro tone voice style language
 idiom lingua linguagem language
 texto conteudo material redac text content escrit
@@ -456,6 +583,9 @@ modo prepar passo cozin preparo step cook
 passo etapa fase step stage
 introduc preambul abertur saudac intro preamble greeting
 opinia juizo achism julgament opinion view parecer recomend
+bronca censur repreend sermao scold lecture
+decima inteiro inteira integer whole
+salv resgat recuper rescu save saving
 ofere propo propost apresent suger sugir offer propos present
 opcao opcoes alternativ escolh option choice alternative
 recomend suger sugest aconselh conselh orient indic indiq recommend suggest advi guidance
@@ -545,6 +675,14 @@ def _concepts(word: str) -> frozenset[int]:
         for i, group in enumerate(_GROUPS)
         if any(word == stem[1:] if stem[0] == "=" else word.startswith(stem) for stem in group)
     )
+
+
+def concept_keys(word: str) -> set[str]:
+    """Chaves de busca: duas palavras só podem ser ``same_concept`` se tiverem uma chave em comum."""
+    if word[0] == "#":
+        return {word}
+    keys = {word[:3], *(f"={i}" for i in _concepts(word))}
+    return keys | ({f"{word[:-3]}e"[:3]} if word.endswith("ing") else set())
 
 
 @lru_cache(maxsize=200000)
