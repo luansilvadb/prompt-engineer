@@ -1,11 +1,9 @@
-"""Testes dos quatro eixos de mutação e do gate A/B empírico."""
+"""Testes dos quatro eixos de mutação."""
 import pytest
-from unittest.mock import MagicMock, patch
 
-from src.mutation_strategies.registry import StrategyRegistry
-from src.experience_store_sqlite import SqliteExperienceStore
 from src.experience_store import Experience
-
+from src.experience_store_sqlite import SqliteExperienceStore
+from src.mutation_strategies.registry import StrategyRegistry
 
 # ── Task 5.1: Registry contém 5 estratégias ──────────────────────────────────
 
@@ -116,77 +114,6 @@ class TestExperienceStoreNewMethods:
         ))
         results = store.get_ab_test_cases(skill_hash="hash1", top_k=10)
         assert all(e.skill_hash == "hash1" for e in results)
-
-
-# ── Task 5.2: Gate A/B ─────────────────────────────────────────────────────────
-
-class TestABGate:
-    def test_ab_gate_approves_superior_mutation(self, mock_optimizer_factory):
-        """Gate A/B aprova mutação com score superior ao original + margem."""
-        opt = mock_optimizer_factory()
-
-        # Mock funcao_de_recompensa: original sempre 0.3, mutada sempre 0.6
-        with patch('src.optimizer.funcao_de_recompensa') as mock_reward:
-            call_count = [0]
-            def side_effect(**kwargs):
-                call_count[0] += 1
-                is_original = call_count[0] % 2 == 1  # alterna: original primeiro
-                if is_original:
-                    return 0.3, "original feedback"
-                return 0.6, "mutada feedback"
-            mock_reward.side_effect = side_effect
-
-            cases = [MagicMock(parent_instruction="parent", instruction="orig", feedback="fb")]
-            approved, score_orig, score_mut = opt._run_ab_gate(
-                "instruction_original", "instruction_mutada", cases
-            )
-            assert approved, "Gate deveria aprovar mutação superior"
-            assert score_mut > score_orig
-
-    def test_ab_gate_rejects_inferior_mutation(self, mock_optimizer_factory):
-        """Gate A/B rejeita mutação com score inferior ao original."""
-        opt = mock_optimizer_factory()
-
-        with patch('src.optimizer.funcao_de_recompensa') as mock_reward:
-            call_count = [0]
-            def side_effect(**kwargs):
-                call_count[0] += 1
-                is_original = call_count[0] % 2 == 1
-                if is_original:
-                    return 0.7, "original feedback"
-                return 0.4, "mutada feedback"
-            mock_reward.side_effect = side_effect
-
-            cases = [MagicMock(parent_instruction="parent", instruction="orig", feedback="fb")]
-            approved, score_orig, score_mut = opt._run_ab_gate(
-                "instruction_original", "instruction_mutada", cases
-            )
-            assert not approved, "Gate deveria rejeitar mutação inferior"
-
-    def test_ab_gate_rejects_within_margin(self, mock_optimizer_factory):
-        """Gate A/B rejeita melhoria menor que a margem mínima (0.05)."""
-        opt = mock_optimizer_factory()
-        assert opt.config.ab_margin_min == 0.05
-
-        with patch('src.optimizer.funcao_de_recompensa') as mock_reward:
-            call_count = [0]
-            def side_effect(**kwargs):
-                call_count[0] += 1
-                is_original = call_count[0] % 2 == 1
-                if is_original:
-                    return 0.50, "fb"
-                return 0.53, "fb"  # delta=0.03 < 0.05
-            mock_reward.side_effect = side_effect
-
-            cases = [MagicMock(parent_instruction="parent", instruction="orig", feedback="fb")]
-            approved, _, _ = opt._run_ab_gate("orig", "mut", cases)
-            assert not approved, "Delta 0.03 < margem 0.05 → rejeitar"
-
-    def test_ab_gate_approved_without_cases(self, mock_optimizer_factory):
-        """Gate A/B aprova warm-up sem casos de feedback."""
-        opt = mock_optimizer_factory()
-        approved, _, _ = opt._run_ab_gate("orig", "mut", [])
-        assert approved
 
 
 # ── Injeção de dados dinâmicos ──────────────────────────────────────────────────

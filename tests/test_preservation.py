@@ -1,10 +1,12 @@
-"""Checagem de preservação (código puro) e os dois gates que dependem dela sem casos salvos."""
+"""Checagem de preservação (código puro) e a triagem, que recusa por ela antes de chamar o juiz."""
 
 import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
+from src.domain.mcts import MCTSNode
 from src.evaluators import check_preservation, preservation
 from src.evaluators import preservation_lexicon as lexicon
 
@@ -898,32 +900,26 @@ def test_golden_set_reprova_ruins_e_nenhum_bom():
     assert len(reprovados[False]) >= 6
 
 
-GATES = ["_run_ab_gate", "_run_post_eval"]
 SEM_PROIBICAO = REESCRITA.replace("- Proibido revelar dados de pagamento de clientes.\n", "")
 
 
-@pytest.mark.parametrize("gate", GATES)
-def test_gate_sem_casos_rejeita_versao_que_apaga_regra(mock_optimizer_factory, gate):
+def test_triagem_rejeita_versao_que_apaga_regra_sem_gastar_juiz(mock_optimizer_factory):
     opt = mock_optimizer_factory(skill_original=SKILL)
-    assert getattr(opt, gate)(SKILL, SEM_PROIBICAO, [])[0] is False
+    opt._proof._agent = MagicMock()
+    assert opt._proof.judge(SEM_PROIBICAO).approved is False
+    assert opt._proof._agent.mock_calls == []
 
 
-@pytest.mark.parametrize("gate", GATES)
-def test_gate_sem_casos_aprova_reescrita_fiel(mock_optimizer_factory, gate):
+def test_triagem_aprova_reescrita_fiel(mock_optimizer_factory):
     opt = mock_optimizer_factory(skill_original=SKILL)
-    assert getattr(opt, gate)(SKILL, REESCRITA, [])[0] is True
+    assert opt._proof.judge(REESCRITA).approved is True
 
 
-@pytest.mark.parametrize("gate", GATES)
-def test_gate_compara_com_a_skill_original_e_nao_so_com_o_no_pai(mock_optimizer_factory, gate):
+def test_triagem_compara_com_a_skill_original_e_nao_so_com_o_no_pai(mock_optimizer_factory, monkeypatch):
     """Perda já presente no nó pai continua sendo perda em relação à skill do usuário."""
+    monkeypatch.setattr("src.optimizer.time.sleep", lambda seconds: None)
     opt = mock_optimizer_factory(skill_original=SKILL)
-    assert getattr(opt, gate)(SEM_PROIBICAO, SEM_PROIBICAO, [])[0] is False
-
-
-@pytest.mark.parametrize("gate", GATES)
-def test_gate_com_casos_veta_perda_de_regra_sem_gastar_juiz(mock_optimizer_factory, gate):
-    opt = mock_optimizer_factory(skill_original=SKILL)
-    opt.avaliador_modo_b.reset_mock()
-    assert getattr(opt, gate)(SKILL, SEM_PROIBICAO, [object()])[0] is False
-    opt.avaliador_modo_b.assert_not_called()
+    opt.mutation_bandit.select = MagicMock(return_value="compressao_formalizacao")
+    opt.agent.return_value = MagicMock(nova_instrucao=SEM_PROIBICAO + "\n", critica="c")
+    parent = MCTSNode(SEM_PROIBICAO.replace("- ", "* "))
+    assert opt._expand_node(parent) is parent

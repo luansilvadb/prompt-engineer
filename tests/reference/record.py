@@ -155,7 +155,6 @@ class Recorder:
             self._record_rules()
         if self._wants("notas"):
             self._write("notas", scores.current())
-            self._write("nota_antiga", scores.old_judge())
         self._write("sorteios", digests)
         self._write("textos", dict(sorted(self._texts.items())))
         self._write("versoes", {name: importlib.metadata.version(name) for name in PACKAGES})

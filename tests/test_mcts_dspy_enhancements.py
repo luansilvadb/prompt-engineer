@@ -1,5 +1,9 @@
 import pytest
+
+from src.domain.config import MCTSConfig
 from src.domain.mcts import MCTSNode
+from src.domain.selection_policies import UCB1TunedPolicy
+
 
 def test_mcts_node_variance_and_ucb_tuned():
     parent = MCTSNode("Pai")
@@ -25,7 +29,7 @@ def test_mcts_node_variance_and_ucb_tuned():
     assert child2.variance() > 0.1
 
     # Seleção UCB1-Tuned deve estar disponível
-    best = parent.best_child_ucb_tuned(c_param=1.0)
+    best = UCB1TunedPolicy().select(parent, MCTSConfig(c_param=1.0))
     assert best in [child1, child2]
 
 def test_quality_metric_in_teleprompter():

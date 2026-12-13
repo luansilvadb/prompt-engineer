@@ -21,9 +21,7 @@ from src.domain.config import load_mcts_config
 from src.domain.mcts import MCTSNode
 from src.experience_store import Experience, hash_instruction
 from src.experience_store_sqlite import create_experience_store
-from src.infrastructure.container import DSPyFramework
 from src.infrastructure.dspy_impl import (
-    DSPyAvaliadorModoB,
     DSPyMutadorCognitivoAgent,
     DSPyProvaPratica,
     DSPySelfReflectiveAgent,
@@ -147,18 +145,18 @@ def optimize(mock_heavy_evaluators, monkeypatch, tmp_path):
             absolute_reward=0.05, feedback=OLD_FEEDBACK, parent_instruction_hash=hash_instruction(skill),
             instruction="versão recusada em outra otimização", parent_instruction=skill,
         ))
-        service = OptimizationService(
-            strategy_discoverer=DSPyStrategyDiscoverer(), agent=DSPySelfReflectiveAgent(),
-            agent_cognitivo=DSPyMutadorCognitivoAgent(), avaliador_modo_b=DSPyAvaliadorModoB(), compiler=MagicMock(),
-            experience_store=store, job_store=MagicMock(), ai_framework=DSPyFramework(),
-            config=replace(load_mcts_config(), **config), bandit=MutationBandit(), strategy_registry=StrategyRegistry(),
-            prova_pratica=DSPyProvaPratica(),
-        )
+        service = OptimizationService({
+            "strategy_discoverer": DSPyStrategyDiscoverer(), "agent": DSPySelfReflectiveAgent(),
+            "agent_cognitivo": DSPyMutadorCognitivoAgent(), "prova_pratica": DSPyProvaPratica(),
+            "experience_store": store, "config": replace(load_mcts_config(), **config), "bandit": MutationBandit(),
+            "strategy_registry": StrategyRegistry(),
+        })
         job = JobState()
         job.original_skill, job.regras_adicionais = skill, rules
         jobs["e2e"] = job
         with patch("src.services.setup", return_value=NormalizingLM(lm)), \
              patch("src.services.save_optimized_skill", return_value="copia.md"), \
+             patch("src.services.save_job_state"), patch("src.services.compilar_avaliador"), \
              patch("src.services.asyncio.run_coroutine_threadsafe"):
             service.execute("e2e", MagicMock())
         del jobs["e2e"]
@@ -366,34 +364,6 @@ def test_cancelada_mantem_a_original_sem_prova_final(mock_optimizer_factory):
     opt._proof.confirm.assert_not_called()
 
 
-# ── sem a prova prática (quem já usa Optimizer direto) ───────────────────────
-
-
-class TestSemProvaPratica:
-    def _case(self, reference):
-        return MagicMock(parent_instruction=reference, instruction="x", feedback=OLD_FEEDBACK)
-
-    @pytest.mark.parametrize("gate", ["_run_ab_gate", "_run_post_eval"])
-    def test_critica_de_candidata_passada_nao_vira_regra_do_juiz(self, mock_optimizer_factory, gate):
-        opt = mock_optimizer_factory(skill_original=ORIGINAL)
-        opt.regras_adicionais = "regra do usuário"
-        opt.avaliador_modo_b.reset_mock()
-
-        getattr(opt, gate)(ORIGINAL, BETTER, [self._case(ORIGINAL)])
-
-        assert [call.kwargs for call in opt.avaliador_modo_b.call_args_list] == [
-            {"skill_original": ORIGINAL, "skill_otimizada": version, "regras_adicionais": "regra do usuário"}
-            for version in (ORIGINAL, BETTER)
-        ]
-
-    def test_original_e_filhos_sao_medidos_pelo_mesmo_juiz(self, mock_optimizer_factory):
-        """Com 0,5 fixo na original, um filho com 0,51 passaria pela guarda anti-regressão."""
-        opt = mock_optimizer_factory(skill_original=ORIGINAL)
-
-        assert opt.simulation(ORIGINAL)[0] == opt.simulation(BETTER)[0] > 0.5
-        assert opt.avaliador_modo_b.call_count == 2
-
-
 def _rewriter(text=BETTER):
     return MagicMock(return_value=MagicMock(nova_instrucao=text, critica="c", raciocinio_estruturado="x"))
 
@@ -409,7 +379,7 @@ def test_ordem_de_idioma_em_todas_as_estrategias(mock_optimizer_factory):
     keys = [key for key in registry.get_all_keys() if key != "__DISCOVER__"]
 
     for key in keys:
-        opt._try_generate_mutation(MCTSNode(ORIGINAL), key, registry.get_prompt(key), "f", "0.5", "c")
+        opt._try_generate_mutation(ORIGINAL, key, registry.get_prompt(key), "f", "0.5", "c", 60)
 
     orders = [call.kwargs["estrategia_mutacao"] for call in agent.call_args_list + cognitive.call_args_list]
     assert len(orders) == len(keys)
@@ -422,14 +392,13 @@ def test_ordem_de_idioma_em_todas_as_estrategias(mock_optimizer_factory):
 def test_ordem_de_idioma_em_cada_etapa_da_estrategia_composta(mock_optimizer_factory):
     agent = _rewriter()
     opt = mock_optimizer_factory(skill_original=ORIGINAL, agent=agent, agent_cognitivo=agent)
-    parts = [key for key in opt._strategy_registry.get_all_keys() if key != "__DISCOVER__"][:2]
+    strategy = opt._strategy_registry.get_composite_key(opt._known_strategies()[:2])
     agent.side_effect = [_rewriter(ALMOST).return_value, _rewriter(BETTER).return_value]
 
-    with patch.object(opt, "_pick_strategy", return_value=parts), \
-         patch.object(opt, "_run_ab_gate", return_value=(True, 0.5, 1.0)), \
-         patch.object(opt, "_run_post_eval", return_value=(True, 0.5, 1.0, 0.0, 0.0)):
-        opt._expand_node(MCTSNode(ORIGINAL))
+    with patch.object(opt, "_pick_strategy", return_value=strategy):
+        child = opt._expand_node(MCTSNode(ORIGINAL))
 
+    assert child.instruction == BETTER
     assert agent.call_count == 2
     assert all(ORDER in call.kwargs["estrategia_mutacao"] for call in agent.call_args_list)
 
@@ -437,7 +406,7 @@ def test_ordem_de_idioma_em_cada_etapa_da_estrategia_composta(mock_optimizer_fac
 def test_reparo_em_portugues_nao_entra_em_skill_em_ingles(mock_optimizer_factory):
     opt = mock_optimizer_factory(skill_original=ORIGINAL, agent_cognitivo=_rewriter())
 
-    text, _, ok = opt._try_generate_mutation(MCTSNode(ORIGINAL), "mutador_cognitivo", "e", "f", "0.5", "c")
+    text, _, ok = opt._try_generate_mutation(ORIGINAL, "mutador_cognitivo", "e", "f", "0.5", "c", 60)
 
     assert ok
     assert text == BETTER
@@ -465,11 +434,12 @@ def test_a_tela_e_a_linha_de_comando_usam_a_prova_pratica():
     from src.api import app
 
     container = MagicMock()
+    parts = container.optimizer_parts.return_value = {"prova_pratica": MagicMock()}
     with patch("src.infrastructure.container.get_container", return_value=container), \
          patch("src.services.OptimizationService") as service, patch("src.store.save_job_state"):
         assert TestClient(app).post("/api/optimize", json={"skillOriginal": ORIGINAL}).status_code == 200
-    assert service.call_args.kwargs["prova_pratica"] is container.get_prova_pratica.return_value
+    service.assert_called_once_with(parts)
 
     with patch("main.Optimizer") as optimizer:
         main._build_optimizer(ORIGINAL, container, MagicMock())
-    assert optimizer.call_args.kwargs["prova_pratica"] is container.get_prova_pratica.return_value
+    assert optimizer.call_args.kwargs["prova_pratica"] is parts["prova_pratica"]

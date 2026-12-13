@@ -25,19 +25,7 @@ def _load_skill(path_str: str) -> tuple[Path, str]:
 
 
 def _build_optimizer(skill_text: str, container, emitter: JobEventEmitter) -> Optimizer:
-    return Optimizer(
-        skill_original=skill_text,
-        config=container.get_config(),
-        emitter=emitter,
-        strategy_discoverer=container.get_strategy_discoverer(),
-        agent=container.get_agent(),
-        agent_cognitivo=container.get_agent_cognitivo(),
-        avaliador_modo_b=container.get_avaliador_modo_b(),
-        experience_store=container.get_experience_store(),
-        bandit=container.get_bandit(),
-        strategy_registry=container.get_strategy_registry(),
-        prova_pratica=container.get_prova_pratica(),
-    )
+    return Optimizer(skill_original=skill_text, emitter=emitter, **container.optimizer_parts())
 
 
 def _display_diff_and_prompt(skill_bruta: str, melhor_instrucao: str, skill_file: Path) -> None:

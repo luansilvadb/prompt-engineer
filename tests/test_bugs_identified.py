@@ -2,7 +2,6 @@ from unittest.mock import MagicMock, patch
 
 from src.domain.mcts import MCTSNode
 from src.drift.runner import _apply_verification_hints
-from src.signatures import AvaliacaoModoB, funcao_de_recompensa
 
 
 # =============================================================
@@ -45,72 +44,17 @@ def test_bug1_fallback_returns_leaf_not_useless_child(mock_optimizer_factory):
 def test_bug2_llm_call_count_cumulative_across_iterations(mock_optimizer_factory):
     """BUG-2 CORRIGIDO: _total_llm_calls acumula entre iteracoes."""
     opt = mock_optimizer_factory(skill_original="Skill teste")
+    antes = opt._total_llm_calls
 
-    opt._count_llm_call(3)
+    for _ in range(3):
+        opt._count_llm_call()
     opt._emit_cost_event(iteration=0)
 
-    opt._count_llm_call(2)
+    for _ in range(2):
+        opt._count_llm_call()
     opt._emit_cost_event(iteration=1)
 
-    assert hasattr(opt, "_total_llm_calls"), \
-        "Optimizer sem atributo _total_llm_calls cumulativo."
-    assert opt._total_llm_calls == 5, \
-        "Total cumulativo esperado=5, obtido=%d" % opt._total_llm_calls
-
-
-# =============================================================
-# BUG-3 CORRIGIDO: best_node nunca retorna raiz quando ha filhos
-# =============================================================
-def test_bug3_best_node_never_returns_root_when_child_exists(mock_optimizer_factory):
-    """BUG-3 CORRIGIDO: raiz filtrada de _select_and_log_best_node."""
-    opt = mock_optimizer_factory(skill_original="Skill original")
-    opt._emitter.is_cancelled = MagicMock(return_value=False)
-
-    root = MCTSNode(instruction="Skill original", depth=0)
-    root.q_value = 0.9
-    root.visits = 1
-
-    child = MCTSNode(instruction="Skill otimizada", parent=root, depth=1)
-    child.q_value = 0.5
-    child.visits = 1
-    root.children.append(child)
-
-    best = opt._select_and_log_best_node(root)
-
-    assert best != root, (
-        "Raiz nao deve ser retornada quando existe filho."
-    )
-    assert best == child
-
-
-# =============================================================
-# BUG-4 CORRIGIDO: Penalidade de defeitos com teto em 0.5
-# =============================================================
-def test_bug4_defect_penalty_has_ceiling():
-    """BUG-4 CORRIGIDO: penalty = min(N*0.1, 0.5). 6 defeitos leves -> score >= 0.30."""
-    mock_avaliador = MagicMock()
-    mock_avaliador.return_value = AvaliacaoModoB(
-        manteve_regras_criticas=True,
-        nota_clareza=80.0,
-        nota_formatacao=80.0,
-        nota_robustez=80.0,
-        nota_densidade_informacional=80.0,
-        nota_acionabilidade=80.0,
-        nota_anti_fragilidade=80.0,
-        feedback_detalhado="Feedback.",
-        defeitos_encontrados=["Defeito leve #%d" % i for i in range(6)],
-    )
-
-    score, _ = funcao_de_recompensa(
-        skill_original="original",
-        skill_otimizada="otimizada",
-        regras_adicionais="",
-        avaliador_modo_b=mock_avaliador,
-    )
-
-    assert score >= 0.30, (
-        "score=%.3f com 6 defeitos leves. Com teto 0.5, minimo esperado=0.30." % score
-    )
+    assert opt._total_llm_calls - antes == 5
 
 
 # =============================================================
@@ -151,8 +95,8 @@ def test_bug5_safety_net_returns_none_when_no_match():
 # =============================================================
 def test_bug6_golden_contamination_uses_logger_not_print():
     """BUG-6 CORRIGIDO: _validate_circular_contamination usa logger.warning(), nao print()."""
-    from src.drift.models import ProbeExpectation, GoldenProbe
     from src.drift.golden import GoldenSet
+    from src.drift.models import GoldenProbe, ProbeExpectation
 
     probe = GoldenProbe(
         id="SD-test",
@@ -183,49 +127,3 @@ def test_bug6_golden_contamination_uses_logger_not_print():
         assert not mock_print.called, (
             "BUG-6: print() chamado %dx. Deve usar logger.warning()." % mock_print.call_count
         )
-
-
-# =============================================================
-# CONTRACTS ? comportamento correto atual (devem SEMPRE passar)
-# =============================================================
-
-def test_contract_one_defect_penalty_is_010():
-    """1 defeito -> penalty=0.1. Deve passar antes e apos a correcao do BUG-4."""
-    mock_avaliador = MagicMock()
-    mock_avaliador.return_value = AvaliacaoModoB(
-        manteve_regras_criticas=True,
-        nota_clareza=80.0, nota_formatacao=80.0,
-        nota_robustez=80.0, nota_densidade_informacional=80.0,
-        nota_acionabilidade=80.0, nota_anti_fragilidade=80.0,
-        feedback_detalhado="Feedback.",
-        defeitos_encontrados=["Um unico defeito cosm?tico"],
-    )
-    score, _ = funcao_de_recompensa(
-        skill_original="original",
-        skill_otimizada="otimizada",
-        regras_adicionais="",
-        avaliador_modo_b=mock_avaliador,
-    )
-    assert 0.65 <= score <= 0.75, (
-        "1 defeito deve gerar score ~0.70. Obtido=%.3f" % score
-    )
-
-
-def test_contract_critical_rule_violation_returns_zero():
-    """Violacao critica -> score=0.0 independente de outras notas."""
-    mock_avaliador = MagicMock()
-    mock_avaliador.return_value = AvaliacaoModoB(
-        manteve_regras_criticas=False,
-        nota_clareza=90.0, nota_formatacao=90.0,
-        nota_robustez=90.0, nota_densidade_informacional=90.0,
-        nota_acionabilidade=90.0, nota_anti_fragilidade=90.0,
-        feedback_detalhado="Viola regra critica.",
-        defeitos_encontrados=[],
-    )
-    score, _ = funcao_de_recompensa(
-        skill_original="original",
-        skill_otimizada="otimizada",
-        regras_adicionais="Regra obrigatoria.",
-        avaliador_modo_b=mock_avaliador,
-    )
-    assert score == 0.0

@@ -1,10 +1,4 @@
-"""Buzzwords e clichês de IA — fonte única de verdade para todos os módulos de avaliação.
-
-Consolidado de:
-  - src/context_audit.py  (18 padrões regex, inglês + pt-BR)
-  - src/evaluators/heuristic.py (28 padrões regex, inglês + pt-BR)
-  - src/drift/metrics.py   (23 strings literais, pt-BR estilo pomposo)
-"""
+"""Clichês de texto de IA, usados na auditoria de contexto e na medição de drift."""
 
 import re
 

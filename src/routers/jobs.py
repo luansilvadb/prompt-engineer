@@ -13,7 +13,7 @@ from sse_starlette.sse import EventSourceResponse
 import src.store as job_store
 from src.config import _get_env_path
 from src.schemas import AuditRequestDTO, CompileRequestDTO, ConfigRequestDTO, ConfigResponseDTO, OtimizacaoRequestDTO
-from src.state import JobState, get_all_jobs, set_job, get_job, remove_job, cancel_job, cancel_all_active_jobs
+from src.state import JobState, cancel_all_active_jobs, cancel_job, get_job, remove_job, set_job
 
 # ── Router ────────────────────────────────────────────────────────────────────
 router = APIRouter(prefix="/api", tags=["Jobs"])
@@ -92,22 +92,7 @@ async def start_optimization(request: Request, body: OtimizacaoRequestDTO, backg
     from src.infrastructure.container import get_container
     from src.services import OptimizationService
 
-    container = get_container()
-    service = OptimizationService(
-        strategy_discoverer=container.get_strategy_discoverer(),
-        agent=container.get_agent(),
-        agent_cognitivo=container.get_agent_cognitivo(),
-        avaliador_modo_b=container.get_avaliador_modo_b(),
-        compiler=container.get_compiler(),
-        experience_store=container.get_experience_store(),
-        job_store=container.get_job_store(),
-        ai_framework=container.get_ai_framework(),
-        config=container.get_config(),
-        bandit=container.get_bandit(),
-        strategy_registry=container.get_strategy_registry(),
-        prova_pratica=container.get_prova_pratica(),
-    )
-
+    service = OptimizationService(get_container().optimizer_parts())
     background_tasks.add_task(service.execute, job_id, loop)
     logger.info("Job {} iniciado em background", job_id)
     return {"job_id": job_id}
@@ -130,7 +115,7 @@ async def stop_optimization(job_id: str):
         return {"status": "ignored", "message": "Job não está rodando."}
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         logger.exception("Erro inesperado ao parar job {}", job_id)
         raise HTTPException(status_code=500, detail="Erro interno ao processar a solicitação")
 
@@ -160,7 +145,7 @@ async def delete_job_endpoint(job_id: str):
         return {"status": "success", "message": "Job deletado com sucesso."}
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         logger.exception("Erro inesperado ao deletar job {}", job_id)
         raise HTTPException(status_code=500, detail="Erro interno ao processar a solicitação")
 

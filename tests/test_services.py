@@ -1,33 +1,20 @@
-import pytest
 from unittest.mock import MagicMock, patch
-from src.state import jobs, JobState
+
+import pytest
+
 from src.services import OptimizationService
+from src.state import JobState, jobs
+
+
+@pytest.fixture(autouse=True)
+def save_job_state():
+    """Nenhum teste grava em disco nem treina o juiz ao fim do job."""
+    with patch('src.services.save_job_state') as save, patch('src.services.compilar_avaliador'):
+        yield save
 
 @pytest.fixture
-def mock_container_deps():
-    return {
-        'strategy_discoverer': MagicMock(),
-        'agent': MagicMock(),
-        'agent_cognitivo': MagicMock(),
-        'avaliador_modo_b': MagicMock(),
-        'compiler': MagicMock(),
-        'experience_store': MagicMock(),
-        'job_store': MagicMock(),
-        'ai_framework': MagicMock()
-    }
-
-@pytest.fixture
-def service(mock_container_deps):
-    return OptimizationService(
-        strategy_discoverer=mock_container_deps['strategy_discoverer'],
-        agent=mock_container_deps['agent'],
-        agent_cognitivo=mock_container_deps['agent_cognitivo'],
-        avaliador_modo_b=mock_container_deps['avaliador_modo_b'],
-        compiler=mock_container_deps['compiler'],
-        experience_store=mock_container_deps['experience_store'],
-        job_store=mock_container_deps['job_store'],
-        ai_framework=mock_container_deps['ai_framework']
-    )
+def service():
+    return OptimizationService({'experience_store': MagicMock(), 'prova_pratica': MagicMock()})
 
 @pytest.fixture
 def mock_loop():
@@ -37,7 +24,7 @@ def mock_loop():
 @patch('src.services.setup')
 @patch('src.services.Optimizer')
 @patch('src.services.save_optimized_skill')
-def test_execute_happy_path(mock_save_skill, mock_optimizer_class, mock_setup, service, mock_loop):
+def test_execute_happy_path(mock_save_skill, mock_optimizer_class, mock_setup, service, mock_loop, save_job_state):
     job_id = "test_job_happy"
     job = JobState()
     job.original_skill = "original skill content"
@@ -53,10 +40,10 @@ def test_execute_happy_path(mock_save_skill, mock_optimizer_class, mock_setup, s
 
     assert job.status == 'completed'
     assert job.result == "optimized skill content"
-    service.job_store.save_job_state.assert_called()
+    save_job_state.assert_called()
     mock_save_skill.assert_called_with("optimized skill content")
 
-def test_execute_already_cancelled(service, mock_loop):
+def test_execute_already_cancelled(service, mock_loop, save_job_state):
     job_id = "test_job_cancelled"
     job = JobState()
     job.status = 'cancelled'
@@ -65,7 +52,7 @@ def test_execute_already_cancelled(service, mock_loop):
     service.execute(job_id, mock_loop)
 
     assert job.status == 'cancelled'
-    service.job_store.save_job_state.assert_not_called()
+    save_job_state.assert_not_called()
 
 @patch('src.services.setup')
 @patch('src.services.Optimizer')
@@ -109,7 +96,7 @@ def test_execute_deleted_during_run(mock_optimizer_class, mock_setup, service, m
 
 @patch('src.services.setup')
 @patch('src.services.Optimizer')
-def test_execute_exception_handling(mock_optimizer_class, mock_setup, service, mock_loop):
+def test_execute_exception_handling(mock_optimizer_class, mock_setup, service, mock_loop, save_job_state):
     job_id = "test_job_error"
     job = JobState()
     jobs[job_id] = job
@@ -120,4 +107,4 @@ def test_execute_exception_handling(mock_optimizer_class, mock_setup, service, m
     service.execute(job_id, mock_loop)
 
     assert job.status == 'error'
-    service.job_store.save_job_state.assert_called()
+    save_job_state.assert_called()

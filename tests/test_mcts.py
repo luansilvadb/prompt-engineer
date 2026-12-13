@@ -1,4 +1,7 @@
+from src.domain.config import MCTSConfig
 from src.domain.mcts import MCTSNode
+from src.domain.selection_policies import PUCTPolicy, UCB1Policy
+
 
 def test_mcts_node_initialization():
     node = MCTSNode(instruction="Test instruction")
@@ -12,7 +15,7 @@ def test_mcts_node_initialization():
     assert node.critica == ""
     assert node.mutation_strategy == ""
     assert node.depth == 0
-    assert node.last_reward == 0.0
+    assert node.raw_reward == 0.0
 
 def test_mcts_node_max_children_allowed():
     node = MCTSNode(instruction="Test")
@@ -30,7 +33,7 @@ def test_mcts_node_max_children_allowed():
 
 def test_mcts_node_best_child_ucb_empty():
     node = MCTSNode(instruction="Test")
-    assert node.best_child_ucb(c_param=1.41) is None
+    assert UCB1Policy().select(node, MCTSConfig(c_param=1.41)) is None
 
 def test_mcts_node_best_child_ucb_unvisited():
     parent = MCTSNode(instruction="Parent")
@@ -40,7 +43,7 @@ def test_mcts_node_best_child_ucb_unvisited():
 
     parent.visits = 2
     # Both have 0 visits, UCB should be inf. The first one encountered might be returned
-    best = parent.best_child_ucb(c_param=1.41)
+    best = UCB1Policy().select(parent, MCTSConfig(c_param=1.41))
     assert best in [child1, child2]
 
 def test_mcts_node_best_child_ucb_visited():
@@ -58,7 +61,7 @@ def test_mcts_node_best_child_ucb_visited():
     child2.q_value = 3.0  # Mean Q = 0.6
 
     # child1 has higher Q/N (0.8 vs 0.6), same visits, so child1 should have higher UCB
-    best = parent.best_child_ucb(c_param=1.41)
+    best = UCB1Policy().select(parent, MCTSConfig(c_param=1.41))
     assert best == child1
 
 def test_mcts_node_best_child_puct_progressive_bias():
@@ -75,6 +78,5 @@ def test_mcts_node_best_child_puct_progressive_bias():
     child2.q_value = 0.5
 
     # Com Q-values e visitas idênticos, o prior maior (0.9 vs 0.1) e o Progressive Bias elevam a pontuação do child1
-    best = parent.best_child_puct(c_param=1.0, c_bias=0.5)
+    best = PUCTPolicy().select(parent, MCTSConfig(c_param=1.0, c_bias=0.5))
     assert best == child1
-
