@@ -1,0 +1,18 @@
+{
+"acontece": [
+["tela", "@d919fe60742f51b2"],
+["http", "POST /api/compile", {"json": {}}, 200, "application/json", {"status": "ok", "message": "Compilação DSPy (bootstrap) iniciada em background."}],
+["registro", "INFO", "[*] Golden set vdomain-3 carregado: 15 probes."],
+["http", "GET /api/drift-status", {}, 200, "application/json", {"status": "ok", "golden_count": 15, "is_golden_empty": false, "cached_report": null}],
+["tela", "@d919fe60742f51b2"],
+["http", "POST /api/compile", {"json": {"optimizerType": "gepa"}}, 200, "application/json", {"status": "ok", "message": "Compilação DSPy (gepa) iniciada em background."}],
+["registro", "INFO", "[*] Golden set vdomain-3 carregado: 15 probes."],
+["http", "GET /api/drift-status", {}, 200, "application/json", {"status": "ok", "golden_count": 15, "is_golden_empty": false, "cached_report": null}],
+["http", "POST /api/compile", {"json": {}}, 429, "application/json", {"error": "Rate limit exceeded: 2 per 1 minute"}],
+["registro", "INFO", "[*] Golden set vdomain-3 carregado: 15 probes."],
+["http", "GET /api/drift-status", {}, 200, "application/json", {"status": "ok", "golden_count": 15, "is_golden_empty": false, "cached_report": null}]
+],
+"arquivos": {
+"src/outputs/experiences/experiences.db": {"esquema": ["@faebc923480e6678", "CREATE INDEX idx_delta ON experiences(delta_reward)", "CREATE INDEX idx_skill_hash ON experiences(skill_hash)", "CREATE INDEX idx_strategy ON experiences(mutation_strategy)", "CREATE INDEX idx_timestamp ON experiences(timestamp)", "CREATE TABLE sqlite_sequence(name,seq)"], "linhas": []}
+}
+}

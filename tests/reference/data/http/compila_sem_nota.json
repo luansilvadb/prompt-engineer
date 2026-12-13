@@ -1,0 +1,25 @@
+{
+"acontece": [
+["tela", "@01efcda189a68d19"],
+["erro", "@0a1874fce38615ce"],
+["tela", "@f2385ba52c83dd92"],
+["registro", "INFO", "[*] Golden set vdomain-3 carregado: 15 probes."],
+["tela", "@9b252228a4616e7a"],
+["http", "POST /api/compile", {"json": {"minReward": 0.3}}, 200, "application/json", {"status": "ok", "message": "Compilação DSPy (bootstrap) iniciada em background."}],
+["registro", "INFO", "[*] Golden set vdomain-3 carregado: 15 probes."],
+["http", "GET /api/drift-status", {}, 200, "application/json", {"status": "ok", "golden_count": 15, "is_golden_empty": false, "cached_report": null}],
+["tela", "@b7d5b06f7e3f0ea3"],
+["erro", "@e1b79f9c3fed34f2"],
+["tela", "@6788e503f85c9f7a"],
+["registro", "INFO", "[*] Golden set vdomain-3 carregado: 15 probes."],
+["tela", "@9b252228a4616e7a"],
+["http", "POST /api/compile", {"json": {"optimizerType": "mipro"}}, 200, "application/json", {"status": "ok", "message": "Compilação DSPy (mipro) iniciada em background."}],
+["registro", "INFO", "[*] Golden set vdomain-3 carregado: 15 probes."],
+["http", "GET /api/drift-status", {}, 200, "application/json", {"status": "ok", "golden_count": 15, "is_golden_empty": false, "cached_report": null}]
+],
+"arquivos": {
+"src/outputs/experiences/experience_log.jsonl": null,
+"src/outputs/experiences/experience_log.jsonl.bak": "@cf6ce0a9ec79c148",
+"src/outputs/experiences/experiences.db": {"esquema": ["@faebc923480e6678", "CREATE INDEX idx_delta ON experiences(delta_reward)", "CREATE INDEX idx_skill_hash ON experiences(skill_hash)", "CREATE INDEX idx_strategy ON experiences(mutation_strategy)", "CREATE INDEX idx_timestamp ON experiences(timestamp)", "CREATE TABLE sqlite_sequence(name,seq)"], "linhas": [[1, "hash0", "compressao_formalizacao", 0.4, 0.9, "Feedback antigo 0 sobre as perguntas do plano.", 1749000000.0, "", "@f0a9797007b667c1", "@5a35925d03a391bc"], [2, "hash1", "reorganizacao_falha", 0.45, 0.95, "Feedback antigo 1 sobre as perguntas do plano.", 1749000001.0, "", "@bc88dd3a51883508", "@5a35925d03a391bc"], [3, "hash2", "Compressão e Formalização", 0.35, 0.85, "Feedback antigo 2 sobre as perguntas do plano.", 1749000002.0, "", "@b33613f857d91741", "@5a35925d03a391bc"], [4, "hash3", "compressao_formalizacao", -0.1, 0.4, "Feedback antigo 3 sobre as perguntas do plano.", 1749000003.0, "", "@60a323b6b82e9c63", "@5a35925d03a391bc"]]}
+}
+}
