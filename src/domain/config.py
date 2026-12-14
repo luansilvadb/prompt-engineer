@@ -21,7 +21,6 @@ class MCTSConfig:
     bandit_temperature_decay: float = 0.95
     cognitivo_prior_count: int = 4
     cognitivo_prior_mean_delta: float = 0.05
-    mcts_early_termination_threshold: float = 0.95
     rave_k: float = 10.0
     virtual_loss_weight: float = 1.0
     num_threads: int = 4
@@ -29,7 +28,6 @@ class MCTSConfig:
     selection_policy: str = "puct"
     c_bias: float = 0.5
     max_depth: int = 20
-    sufficiency_threshold: float = 0.95
     knowledge_bias_lambda: float = 0.3
     llm_timeout: int = 60
     composition_max_strategies: int = 3
@@ -57,7 +55,6 @@ class MCTSConfig:
                 f"root_median_samples must be an odd integer >= 1, got {self.root_median_samples}",
             ),
             (self.max_depth >= 1, "max_depth must be at least 1"),
-            (0.0 <= self.sufficiency_threshold <= 1.0, "sufficiency_threshold must be in [0.0, 1.0]"),
             (0.0 <= self.knowledge_bias_lambda <= 1.0, "knowledge_bias_lambda must be in [0.0, 1.0]"),
             (self.llm_timeout >= 1, "llm_timeout must be at least 1 second"),
             (self.composition_max_strategies >= 2, "composition_max_strategies must be at least 2"),
@@ -80,7 +77,7 @@ def load_mcts_config() -> MCTSConfig:
     load_dotenv()
     values = {}
     for field in fields(MCTSConfig):
-        raw = os.environ.get(f"MCTS_{field.name.removeprefix('mcts_').upper()}")
+        raw = os.environ.get(f"MCTS_{field.name.upper()}")
         if raw is not None:
             values[field.name] = field.type(raw)
     return MCTSConfig(**values)

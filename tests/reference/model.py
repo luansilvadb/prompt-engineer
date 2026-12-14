@@ -243,6 +243,4 @@ def drawn_config(seed):
         "MCTS_ITERATION_LLM_CALL_LIMIT": rng.choice([10, 50]),
         "MCTS_LLM_TIMEOUT": rng.choice([8, 60]),
         "MCTS_PROGRESSIVE_C": rng.choice([1.0, 2.0]),
-        "MCTS_EARLY_TERMINATION_THRESHOLD": rng.choice([0.5, 0.95]),
-        "MCTS_SUFFICIENCY_THRESHOLD": rng.choice([0.6, 0.95]),
     }
