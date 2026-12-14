@@ -7,8 +7,8 @@ import time as time_mod
 from pathlib import Path
 
 from src.config import setup
+from src.domain.events import JobEventEmitter
 from src.infrastructure.container import get_container
-from src.infrastructure.events import JobEventEmitter
 from src.optimizer import Optimizer
 from src.store import save_optimized_skill
 
@@ -25,19 +25,7 @@ def _load_skill(path_str: str) -> tuple[Path, str]:
 
 
 def _build_optimizer(skill_text: str, container, emitter: JobEventEmitter) -> Optimizer:
-    return Optimizer(
-        skill_original=skill_text,
-        config=container.get_config(),
-        emitter=emitter,
-        strategy_discoverer=container.get_strategy_discoverer(),
-        agent=container.get_agent(),
-        agent_cognitivo=container.get_agent_cognitivo(),
-        avaliador_modo_b=container.get_avaliador_modo_b(),
-        experience_store=container.get_experience_store(),
-        bandit=container.get_bandit(),
-        strategy_registry=container.get_strategy_registry(),
-        prova_pratica=container.get_prova_pratica(),
-    )
+    return Optimizer(skill_original=skill_text, emitter=emitter, **container.optimizer_parts())
 
 
 def _display_diff_and_prompt(skill_bruta: str, melhor_instrucao: str, skill_file: Path) -> None:
@@ -90,7 +78,7 @@ def _run_check(skill_file: Path, skill_text: str) -> None:
     try:
         setup()
         container = get_container()
-        emitter = JobEventEmitter(on_log=print, on_error=lambda msg: print(msg, file=sys.stderr))
+        emitter = JobEventEmitter(emit_log=print, emit_error=lambda msg: print(msg, file=sys.stderr))
         melhor_instrucao = _build_optimizer(skill_text, container, emitter).optimize()
         _display_diff_and_prompt(skill_text, melhor_instrucao, skill_file)
     except Exception as e:
@@ -133,7 +121,7 @@ def _run_watch(skill_file: Path, skill_text: str) -> None:
             elif "INTERROMPIDA" in msg:
                 state["status"] = "cancelled"
 
-    emitter = JobEventEmitter(on_log=update_state, on_error=update_state)
+    emitter = JobEventEmitter(emit_log=update_state, emit_error=update_state)
     result_holder: dict = {"instruction": None, "error": None}
 
     def run_optimization() -> None:

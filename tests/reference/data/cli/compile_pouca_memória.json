@@ -1,0 +1,10 @@
+{
+"acontece": [
+["tela", "@a335652b76dc6bd1"]
+],
+"arquivos": {
+"src/outputs/experiences/experience_log.jsonl": null,
+"src/outputs/experiences/experience_log.jsonl.bak": "@34dc015a75451ab0",
+"src/outputs/experiences/experiences.db": {"esquema": ["@faebc923480e6678", "CREATE INDEX idx_delta ON experiences(delta_reward)", "CREATE INDEX idx_skill_hash ON experiences(skill_hash)", "CREATE INDEX idx_strategy ON experiences(mutation_strategy)", "CREATE INDEX idx_timestamp ON experiences(timestamp)", "CREATE TABLE sqlite_sequence(name,seq)"], "linhas": [[1, "hash0", "compressao_formalizacao", 0.4, 0.9, "Feedback antigo 0 sobre as perguntas do plano.", 1749000000.0, "", "@f0a9797007b667c1", "@5a35925d03a391bc"], [2, "hash1", "reorganizacao_falha", 0.3, 0.8, "Feedback antigo 1 sobre as perguntas do plano.", 1749000001.0, "", "@bc88dd3a51883508", "@5a35925d03a391bc"], [3, "hash2", "Compressão e Formalização", -0.1, 0.4, "Feedback antigo 2 sobre as perguntas do plano.", 1749000002.0, "", "@b33613f857d91741", "@5a35925d03a391bc"]]}
+}
+}

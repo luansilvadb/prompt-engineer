@@ -1,11 +1,8 @@
-"""Testes dos quatro eixos de mutação e do gate A/B empírico."""
+"""Testes dos quatro eixos de mutação."""
 import pytest
-from unittest.mock import MagicMock, patch
 
+from src.experience_store import Experience, SqliteExperienceStore
 from src.mutation_strategies.registry import StrategyRegistry
-from src.experience_store_sqlite import SqliteExperienceStore
-from src.experience_store import Experience
-
 
 # ── Task 5.1: Registry contém 5 estratégias ──────────────────────────────────
 
@@ -93,100 +90,6 @@ class TestExperienceStoreNewMethods:
         self._add_exp(store, 0.5, "ok", long_instr)
         results = store.get_effective_blocks(top_k=5)
         assert all(len(r['instruction']) <= 500 for r in results)
-
-    def test_get_ab_test_cases_returns_experiences(self, store):
-        self._add_exp(store, 0.1, "feedback1", "i1")
-        self._add_exp(store, 0.2, "feedback2", "i2")
-        self._add_exp(store, 0.1, "no_feedback" if False else "feedback3", "i3")
-        results = store.get_ab_test_cases(skill_hash="hash1", top_k=10)
-        assert len(results) > 0
-        assert all(isinstance(e, Experience) for e in results)
-        assert all(e.feedback != '' for e in results)
-
-    def test_get_ab_test_cases_filters_by_skill_hash(self, store):
-        self._add_exp(store, 0.1, "fb", "i1")
-        store.add(Experience(
-            skill_hash="other_hash",
-            mutation_strategy="ms",
-            delta_reward=0.1,
-            absolute_reward=0.5,
-            feedback="other",
-            instruction="other_i",
-            parent_instruction="parent",
-        ))
-        results = store.get_ab_test_cases(skill_hash="hash1", top_k=10)
-        assert all(e.skill_hash == "hash1" for e in results)
-
-
-# ── Task 5.2: Gate A/B ─────────────────────────────────────────────────────────
-
-class TestABGate:
-    def test_ab_gate_approves_superior_mutation(self, mock_optimizer_factory):
-        """Gate A/B aprova mutação com score superior ao original + margem."""
-        opt = mock_optimizer_factory()
-
-        # Mock funcao_de_recompensa: original sempre 0.3, mutada sempre 0.6
-        with patch('src.optimizer.funcao_de_recompensa') as mock_reward:
-            call_count = [0]
-            def side_effect(**kwargs):
-                call_count[0] += 1
-                is_original = call_count[0] % 2 == 1  # alterna: original primeiro
-                if is_original:
-                    return 0.3, "original feedback"
-                return 0.6, "mutada feedback"
-            mock_reward.side_effect = side_effect
-
-            cases = [MagicMock(parent_instruction="parent", instruction="orig", feedback="fb")]
-            approved, score_orig, score_mut = opt._run_ab_gate(
-                "instruction_original", "instruction_mutada", cases
-            )
-            assert approved, "Gate deveria aprovar mutação superior"
-            assert score_mut > score_orig
-
-    def test_ab_gate_rejects_inferior_mutation(self, mock_optimizer_factory):
-        """Gate A/B rejeita mutação com score inferior ao original."""
-        opt = mock_optimizer_factory()
-
-        with patch('src.optimizer.funcao_de_recompensa') as mock_reward:
-            call_count = [0]
-            def side_effect(**kwargs):
-                call_count[0] += 1
-                is_original = call_count[0] % 2 == 1
-                if is_original:
-                    return 0.7, "original feedback"
-                return 0.4, "mutada feedback"
-            mock_reward.side_effect = side_effect
-
-            cases = [MagicMock(parent_instruction="parent", instruction="orig", feedback="fb")]
-            approved, score_orig, score_mut = opt._run_ab_gate(
-                "instruction_original", "instruction_mutada", cases
-            )
-            assert not approved, "Gate deveria rejeitar mutação inferior"
-
-    def test_ab_gate_rejects_within_margin(self, mock_optimizer_factory):
-        """Gate A/B rejeita melhoria menor que a margem mínima (0.05)."""
-        opt = mock_optimizer_factory()
-        assert opt.config.ab_margin_min == 0.05
-
-        with patch('src.optimizer.funcao_de_recompensa') as mock_reward:
-            call_count = [0]
-            def side_effect(**kwargs):
-                call_count[0] += 1
-                is_original = call_count[0] % 2 == 1
-                if is_original:
-                    return 0.50, "fb"
-                return 0.53, "fb"  # delta=0.03 < 0.05
-            mock_reward.side_effect = side_effect
-
-            cases = [MagicMock(parent_instruction="parent", instruction="orig", feedback="fb")]
-            approved, _, _ = opt._run_ab_gate("orig", "mut", cases)
-            assert not approved, "Delta 0.03 < margem 0.05 → rejeitar"
-
-    def test_ab_gate_approved_without_cases(self, mock_optimizer_factory):
-        """Gate A/B aprova warm-up sem casos de feedback."""
-        opt = mock_optimizer_factory()
-        approved, _, _ = opt._run_ab_gate("orig", "mut", [])
-        assert approved
 
 
 # ── Injeção de dados dinâmicos ──────────────────────────────────────────────────

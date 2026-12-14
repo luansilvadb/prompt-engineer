@@ -1,5 +1,7 @@
 import pytest
+
 from src import store
+
 
 class DummyJob:
     def __init__(self, status="pending", original_skill="test skill", result=None, logs=None, mcts_nodes=0, model_name="gpt-4", model_prefix="prefix", regras_adicionais=""):
@@ -19,10 +21,11 @@ def mock_jobs_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "JOBS_DIR", temp_jobs_dir)
     return temp_jobs_dir
 
-def test_init_store(mock_jobs_dir):
+def test_without_the_folder_there_are_no_jobs(mock_jobs_dir):
+    assert store.load_all_jobs() == {"total": 0, "items": [], "skip": 0, "limit": 50}
+    assert store.load_job("any") is None
+    assert store.delete_job("any") is False
     assert not mock_jobs_dir.exists()
-    store.init_store()
-    assert mock_jobs_dir.exists()
 
 def test_save_and_load_job(mock_jobs_dir):
     job = DummyJob(status="completed", original_skill="original")
@@ -80,7 +83,7 @@ def test_delete_job(mock_jobs_dir):
     assert store.delete_job("job-del") is False
 
 def test_corrupted_json_loading(mock_jobs_dir):
-    store.init_store()
+    mock_jobs_dir.mkdir()
     file_path = mock_jobs_dir / "corrupted.json"
     with open(file_path, "w") as f:
         f.write("invalid json data {")

@@ -1,5 +1,11 @@
 import dspy
-from src.infrastructure.dspy_impl import AvaliadorModoBSignature, StrategyDiscovererSignature, SelfReflectiveAgentSignature
+
+from src.infrastructure.dspy_impl import (
+    AvaliadorModoBSignature,
+    SelfReflectiveAgentSignature,
+    StrategyDiscovererSignature,
+)
+
 
 def test_dspy_signatures_structure():
     # Verifica que as assinaturas do DSPy herdam de dspy.Signature e possuem os campos esperados
@@ -82,8 +88,6 @@ def test_normalize_json_keys_preserves_values_and_structure():
 
 def test_outputfield_descriptors_contain_anti_hyphen_instruction():
     """Todos os OutputField de nota nas Signatures devem conter instrução anti-hífen."""
-    from src.infrastructure.dspy_impl import AvaliadorDeSkillSignature, AvaliadorModoBSignature
-
     anti_hyphen_instruction = "use underscore '_' not hyphen '-' in field names"
 
     nota_fields = [
@@ -92,10 +96,5 @@ def test_outputfield_descriptors_contain_anti_hyphen_instruction():
     ]
 
     for field_name in nota_fields:
-        for sig in [AvaliadorDeSkillSignature, AvaliadorModoBSignature]:
-            field = sig.fields[field_name]
-            desc = field.json_schema_extra.get('desc', '') if hasattr(field, 'json_schema_extra') else ''
-            assert anti_hyphen_instruction in desc, (
-                f"Field {field_name} in {sig.__name__} missing anti-hyphen instruction. "
-                f"desc='{desc}'"
-            )
+        desc = AvaliadorModoBSignature.fields[field_name].json_schema_extra['desc']
+        assert anti_hyphen_instruction in desc, f"Field {field_name} missing anti-hyphen instruction. desc='{desc}'"

@@ -1,21 +1,21 @@
 import json
 import os
 from contextlib import contextmanager
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import dspy
 import litellm
 import pytest
 
 from src.config import (
-    get_drift_thresholds,
+    _apply_model_quirks,
     _resolve_api_key,
     _resolve_model_name,
-    _apply_model_quirks,
+    get_drift_thresholds,
     setup,
 )
 from src.domain.config import load_mcts_config
-from src.infrastructure.dspy_impl import DSPyAvaliadorModoB
+from src.infrastructure.dspy_impl import JudgeModule, ask_judge
 from src.utils.fresh_answers import fresh_answers
 
 
@@ -34,42 +34,6 @@ def test_cognitivo_config_override(monkeypatch):
     cfg = load_mcts_config()
     assert cfg.cognitivo_prior_count == 6
     assert cfg.cognitivo_prior_mean_delta == 0.1
-
-
-def test_density_config_defaults(monkeypatch):
-    monkeypatch.delenv('MCTS_DENSITY_MULTIPLIER_MIN', raising=False)
-    monkeypatch.delenv('MCTS_DENSITY_MULTIPLIER_MAX', raising=False)
-    monkeypatch.delenv('MCTS_DENSITY_THRESHOLD', raising=False)
-    monkeypatch.delenv('MCTS_DENSITY_STRUCTURED_BONUS', raising=False)
-    cfg = load_mcts_config()
-    assert cfg.density_multiplier_min == 0.5
-    assert cfg.density_multiplier_max == 1.5
-    assert cfg.density_threshold == 1.0
-    assert cfg.density_structured_bonus == 0.2
-
-
-def test_density_config_override(monkeypatch):
-    monkeypatch.setenv('MCTS_DENSITY_MULTIPLIER_MIN', '0.3')
-    monkeypatch.setenv('MCTS_DENSITY_MULTIPLIER_MAX', '2.0')
-    monkeypatch.setenv('MCTS_DENSITY_THRESHOLD', '0.8')
-    monkeypatch.setenv('MCTS_DENSITY_STRUCTURED_BONUS', '0.3')
-    cfg = load_mcts_config()
-    assert cfg.density_multiplier_min == 0.3
-    assert cfg.density_multiplier_max == 2.0
-    assert cfg.density_threshold == 0.8
-    assert cfg.density_structured_bonus == 0.3
-
-
-def test_buzzword_threshold_default(monkeypatch):
-    monkeypatch.delenv('MCTS_BUZZWORD_THRESHOLD', raising=False)
-    cfg = load_mcts_config()
-    assert cfg.buzzword_threshold == 3
-
-
-def test_buzzword_threshold_override(monkeypatch):
-    monkeypatch.setenv('MCTS_BUZZWORD_THRESHOLD', '5')
-    cfg = load_mcts_config()
-    assert cfg.buzzword_threshold == 5
 
 
 def test_resolve_api_key_explicit_arg_takes_priority(monkeypatch):
@@ -224,8 +188,8 @@ def test_setup_real_mantem_acentos_no_pedido_e_troca_hifen_na_resposta(monkeypat
     lm = setup(model_name='juiz-simulado', model_prefix=prefixo, api_base=endereco, api_key='x')
 
     with dspy.context(lm=lm, adapter=adapter), fresh_answers():
-        resultado = DSPyAvaliadorModoB()(
-            skill_original=TEXTO_COM_ACENTOS, skill_otimizada='Olá', regras_adicionais='Só isso.'
+        resultado = ask_judge(
+            JudgeModule(), skill_original=TEXTO_COM_ACENTOS, skill_otimizada='Olá', regras_adicionais='Só isso.'
         )
 
     assert resultado.nota_anti_fragilidade == 80.0
@@ -248,99 +212,41 @@ def setup_dspy_mocks(configure_side_effect=None):
 
 # ── SubTask 6.5: MCTSConfig rejeitando valores inválidos ──────────────────────
 
-from src.domain.config import MCTSConfig
 import pytest
+
+from src.domain.config import MCTSConfig
 
 
 class TestMCTSConfigValidation:
     """Testes de validação para os novos campos do MCTSConfig."""
 
-    def _make_config(self, **overrides):
-        """Cria um MCTSConfig com defaults válidos, permitindo sobrescrever campos."""
-        defaults = dict(
-            gamma=0.95, c_param=1.41, progressive_alpha=0.5, progressive_c=2.0,
-            value_threshold=0.3, max_iterations=100, value_lr=0.1,
-            bandit_c_param=1.41, bandit_temperature=2.0, bandit_temperature_decay=0.95,
-            semantic_sim_threshold=0.92, lexical_density_min=0.35,
-            verbosity_penalty_factor=0.7, buzzword_threshold=3,
-            cognitivo_prior_count=2, cognitivo_prior_mean_delta=0.05,
-            density_multiplier_min=0.8, density_multiplier_max=1.2,
-            density_threshold=0.9, density_structured_bonus=0.05, reward_floor=0.30,
-        )
-        defaults.update(overrides)
-        return MCTSConfig(**defaults)
-
-    def test_config_rejects_invalid_ab_margin_min_negative(self):
-        """ab_margin_min < 0 deve levantar ValueError."""
-        with pytest.raises(ValueError, match="ab_margin_min must be in"):
-            self._make_config(ab_margin_min=-0.1)
-
-    def test_config_rejects_invalid_ab_margin_min_over_one(self):
-        """ab_margin_min > 1 deve levantar ValueError."""
-        with pytest.raises(ValueError, match="ab_margin_min must be in"):
-            self._make_config(ab_margin_min=1.5)
-
-    def test_config_rejects_invalid_post_eval_margin_min_negative(self):
-        """post_eval_margin_min < 0 deve levantar ValueError."""
-        with pytest.raises(ValueError, match="post_eval_margin_min must be in"):
-            self._make_config(post_eval_margin_min=-0.1)
-
-    def test_config_rejects_invalid_post_eval_margin_min_over_one(self):
-        """post_eval_margin_min > 1 deve levantar ValueError."""
-        with pytest.raises(ValueError, match="post_eval_margin_min must be in"):
-            self._make_config(post_eval_margin_min=1.5)
-
-    def test_config_rejects_invalid_post_eval_sample_size(self):
-        """post_eval_sample_size < 1 deve levantar ValueError."""
-        with pytest.raises(ValueError, match="post_eval_sample_size must be at least 1"):
-            self._make_config(post_eval_sample_size=0)
-
-    def test_config_rejects_invalid_post_eval_sample_size_negative(self):
-        """post_eval_sample_size negativo deve levantar ValueError."""
-        with pytest.raises(ValueError, match="post_eval_sample_size must be at least 1"):
-            self._make_config(post_eval_sample_size=-5)
-
     def test_config_rejects_invalid_composition_max_strategies(self):
         """composition_max_strategies < 2 deve levantar ValueError."""
         with pytest.raises(ValueError, match="composition_max_strategies must be at least 2"):
-            self._make_config(composition_max_strategies=1)
+            MCTSConfig(composition_max_strategies=1)
 
     def test_config_rejects_invalid_composition_max_strategies_zero(self):
         """composition_max_strategies = 0 deve levantar ValueError."""
         with pytest.raises(ValueError, match="composition_max_strategies must be at least 2"):
-            self._make_config(composition_max_strategies=0)
+            MCTSConfig(composition_max_strategies=0)
 
     def test_config_rejects_invalid_composition_probability_negative(self):
         """composition_probability < 0 deve levantar ValueError."""
         with pytest.raises(ValueError, match="composition_probability must be in"):
-            self._make_config(composition_probability=-0.1)
+            MCTSConfig(composition_probability=-0.1)
 
     def test_config_rejects_invalid_composition_probability_over_one(self):
         """composition_probability > 1 deve levantar ValueError."""
         with pytest.raises(ValueError, match="composition_probability must be in"):
-            self._make_config(composition_probability=1.5)
+            MCTSConfig(composition_probability=1.5)
 
     def test_config_accepts_valid_boundary_values(self):
         """Valores válidos nos limites devem ser aceitos."""
-        # Testa valores extremos válidos individualmente
-        cfg = self._make_config(
-            ab_margin_min=0.0,
-            post_eval_margin_min=1.0,
-            post_eval_sample_size=1,
-            composition_max_strategies=2,
-            composition_probability=0.0,
-        )
-        assert cfg is not None
-        assert cfg.ab_margin_min == 0.0
-        assert cfg.post_eval_margin_min == 1.0
-        assert cfg.post_eval_sample_size == 1
+        cfg = MCTSConfig(composition_max_strategies=2, composition_probability=0.0)
         assert cfg.composition_max_strategies == 2
         assert cfg.composition_probability == 0.0
 
         # Testa defaults
-        cfg2 = self._make_config()
-        assert cfg2.ab_margin_min == 0.05
-        assert cfg2.post_eval_margin_min == 0.05
-        assert cfg2.post_eval_sample_size == 5
+        cfg2 = MCTSConfig()
         assert cfg2.composition_max_strategies == 3
         assert cfg2.composition_probability == 0.3

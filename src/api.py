@@ -1,32 +1,26 @@
 import os
 import re
-import sys
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 from starlette.datastructures import Headers
 
 from src.infrastructure.exception_handlers import register_exception_handlers
 from src.infrastructure.logging_config import setup_logging
 from src.routers import frontend, jobs
 
-# ── Logging estruturado ──────────────────────────────────────────────────────
 setup_logging()
 
-# ── Rate Limiting ─────────────────────────────────────────────────────────────
-limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"])
-
 app = FastAPI(title="Skill Optimizer API", version="0.4.0")
-app.state.limiter = limiter
+app.state.limiter = jobs.limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+register_exception_handlers(app)
 
 
-# ── Só a própria tela ─────────────────────────────────────────────────────────
 class _OwnPageOnly:
     """Recusa, antes de qualquer rota, o pedido que outro site aberto no navegador faz ao app."""
 
@@ -56,17 +50,6 @@ class _OwnPageOnly:
 
 app.add_middleware(_OwnPageOnly)
 
-# ── Exception Handlers ────────────────────────────────────────────────────────
-register_exception_handlers(app)
-
-# ── Static Files (frontend SPA) ───────────────────────────────────────────────
-if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-    base_dir = Path(sys._MEIPASS)
-else:
-    base_dir = Path(__file__).parent.parent
-
-frontend_dir = base_dir / "frontend"
-
 
 class _StaticFiles(StaticFiles):
     """O original segue o caminho no disco e só depois confere a pasta. Aqui a pasta é conferida antes, só no texto."""
@@ -77,12 +60,9 @@ class _StaticFiles(StaticFiles):
         return super().lookup_path(path)
 
 
-if (frontend_dir / "assets").exists():
-    app.mount("/assets", _StaticFiles(directory=str(frontend_dir / "assets")), name="assets")
+for folder in ("assets", "src"):
+    if (frontend.FRONTEND_DIR / folder).exists():
+        app.mount(f"/{folder}", _StaticFiles(directory=frontend.FRONTEND_DIR / folder), name=folder)
 
-if (frontend_dir / "src").exists():
-    app.mount("/src", _StaticFiles(directory=str(frontend_dir / "src")), name="src")
-
-# ── Routers ───────────────────────────────────────────────────────────────────
 app.include_router(jobs.router)
-app.include_router(frontend.router)
+app.include_router(frontend.router)  # por último: atende qualquer caminho

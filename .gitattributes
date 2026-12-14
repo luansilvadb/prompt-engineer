@@ -1,0 +1,3 @@
+# A gravação de referência é comparada byte a byte: sem trocar as quebras de linha.
+tests/reference/data/** -text
+tests/reference/inputs/** -text

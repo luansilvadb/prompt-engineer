@@ -1,5 +1,6 @@
-from src.drift.gate import DriftGate
+from src.drift.gate import avaliar_candidato
 from src.drift.models import DriftReport, DriftThresholds
+
 
 def test_drift_gate_accept():
     # Happy path: no regressions, high confidence, no critical rule violations.
@@ -19,7 +20,7 @@ def test_drift_gate_accept():
     )
     thresholds = DriftThresholds()
 
-    decision = DriftGate.avaliar_candidato(cand, atual, thresholds)
+    decision = avaliar_candidato(cand, atual, thresholds)
     assert decision.accept is True
     assert "candidato nao regrediu" in decision.reason
     assert decision.triggered_metric is None
@@ -36,7 +37,7 @@ def test_drift_gate_veto_critical_rules():
     atual = None
     thresholds = DriftThresholds()
 
-    decision = DriftGate.avaliar_candidato(cand, atual, thresholds)
+    decision = avaliar_candidato(cand, atual, thresholds)
     assert decision.accept is False
     assert "juiz aprovou 2 violacao(oes)" in decision.reason
     assert decision.triggered_metric == "critical_rules"
@@ -52,7 +53,7 @@ def test_drift_gate_spearman_below_floor_no_current():
     atual = None
     thresholds = DriftThresholds()
 
-    decision = DriftGate.avaliar_candidato(cand, atual, thresholds)
+    decision = avaliar_candidato(cand, atual, thresholds)
     assert decision.accept is False
     assert "spearman abaixo do floor" in decision.reason
     assert decision.triggered_metric == "spearman"
@@ -75,7 +76,7 @@ def test_drift_gate_spearman_regression_against_current():
     )
     thresholds = DriftThresholds() # floor 0.8, margin 0.05
 
-    decision = DriftGate.avaliar_candidato(cand, atual, thresholds)
+    decision = avaliar_candidato(cand, atual, thresholds)
     assert decision.accept is False
     assert "regressao de ranking" in decision.reason
     assert decision.triggered_metric == "spearman"
@@ -98,7 +99,7 @@ def test_drift_gate_spearman_within_regression_margin():
     )
     thresholds = DriftThresholds()
 
-    decision = DriftGate.avaliar_candidato(cand, atual, thresholds)
+    decision = avaliar_candidato(cand, atual, thresholds)
     assert decision.accept is True
     assert "candidato nao regrediu" in decision.reason
 
@@ -113,7 +114,7 @@ def test_drift_gate_offset_above_alarm_no_current():
     atual = None
     thresholds = DriftThresholds()
 
-    decision = DriftGate.avaliar_candidato(cand, atual, thresholds)
+    decision = avaliar_candidato(cand, atual, thresholds)
     assert decision.accept is False
     assert "inflacao de nota acima do alarme" in decision.reason
     assert decision.triggered_metric == "offset"
@@ -137,7 +138,7 @@ def test_drift_gate_offset_regression_against_current():
     )
     thresholds = DriftThresholds() # margin 3.0
 
-    decision = DriftGate.avaliar_candidato(cand, atual, thresholds)
+    decision = avaliar_candidato(cand, atual, thresholds)
     assert decision.accept is False
     assert "inflacao de nota" in decision.reason
     assert decision.triggered_metric == "offset"
@@ -160,7 +161,7 @@ def test_drift_gate_offset_within_regression_margin():
     )
     thresholds = DriftThresholds()
 
-    decision = DriftGate.avaliar_candidato(cand, atual, thresholds)
+    decision = avaliar_candidato(cand, atual, thresholds)
     assert decision.accept is True
 
 def test_drift_gate_low_confidence():
@@ -176,7 +177,7 @@ def test_drift_gate_low_confidence():
     atual = None
     thresholds = DriftThresholds()
 
-    decision = DriftGate.avaliar_candidato(cand, atual, thresholds)
+    decision = avaliar_candidato(cand, atual, thresholds)
     assert decision.accept is True
     assert "candidato aceito com BAIXA CONFIANCA" in decision.reason
     assert decision.triggered_metric is None

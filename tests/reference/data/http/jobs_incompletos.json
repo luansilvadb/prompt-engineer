@@ -1,0 +1,35 @@
+{
+"acontece": [
+["http", "GET /api/jobs/mínimo", {}, 200, "application/json", {"status": "running"}],
+["arquivo", "src/outputs/jobs/mínimo.json", "c83c1f4efe30c577"],
+["http", "GET /api/stream/mínimo", {}, 200, "text/event-stream; charset=utf-8", [["event: end", "data: error"]]],
+["http", "GET /api/jobs/mínimo", {}, 200, "application/json", {"id": "mínimo", "status": "error", "original_skill": "", "result": null, "logs": [], "mcts_nodes": [], "model_name": null, "model_prefix": null, "regras_adicionais": ""}],
+["http", "GET /api/stream/mínimo", {}, 200, "text/event-stream; charset=utf-8", [["event: end", "data: error"]]],
+["http", "GET /api/jobs/parcial", {}, 200, "application/json", {"id": "outro", "status": "running", "original_skill": "@5a35925d03a391bc", "logs": ["a"], "extra": 1}],
+["arquivo", "src/outputs/jobs/parcial.json", "14f6c6c16a97eefb"],
+["http", "GET /api/stream/parcial", {}, 200, "text/event-stream; charset=utf-8", [["event: end", "data: error"]]],
+["http", "GET /api/jobs/parcial", {}, 200, "application/json", {"id": "parcial", "status": "error", "original_skill": "@5a35925d03a391bc", "result": null, "logs": ["a"], "mcts_nodes": [], "model_name": null, "model_prefix": null, "regras_adicionais": ""}],
+["http", "GET /api/stream/parcial", {}, 200, "text/event-stream; charset=utf-8", [["event: end", "data: error"]]],
+["http", "GET /api/jobs/pronto_sem_resto", {}, 200, "application/json", {"status": "completed"}],
+["http", "GET /api/stream/pronto_sem_resto", {}, 200, "text/event-stream; charset=utf-8", [["event: result", "data: {\"status\": \"completed\", \"original\": \"\", \"optimized\": \"\", \"nodes\": []}"], ["event: end", "data: completed"]]],
+["http", "GET /api/jobs/pronto_sem_resto", {}, 200, "application/json", {"status": "completed"}],
+["http", "GET /api/stream/pronto_sem_resto", {}, 200, "text/event-stream; charset=utf-8", [["event: result", "data: {\"status\": \"completed\", \"original\": \"\", \"optimized\": \"\", \"nodes\": []}"], ["event: end", "data: completed"]]],
+["http", "GET /api/jobs/sem_status", {}, 200, "application/json", {"original_skill": "@5a35925d03a391bc"}],
+["http", "GET /api/stream/sem_status", {}, 200, "text/event-stream; charset=utf-8", [["event: end", "data: error"]]],
+["http", "GET /api/jobs/sem_status", {}, 200, "application/json", {"original_skill": "@5a35925d03a391bc"}],
+["http", "GET /api/stream/sem_status", {}, 200, "text/event-stream; charset=utf-8", [["event: end", "data: error"]]],
+["registro", "WARNING", "HTTP 404 | GET /api/jobs/vazio | Job not found"],
+["http", "GET /api/jobs/vazio", {}, 404, "application/json", {"error": "http_error", "detail": "Job not found", "code": 404}],
+["registro", "WARNING", "HTTP 404 | GET /api/stream/vazio | Job not found"],
+["http", "GET /api/stream/vazio", {}, 404, "application/json", {"error": "http_error", "detail": "Job not found", "code": 404}],
+["registro", "WARNING", "HTTP 404 | GET /api/jobs/vazio | Job not found"],
+["http", "GET /api/jobs/vazio", {}, 404, "application/json", {"error": "http_error", "detail": "Job not found", "code": 404}],
+["registro", "WARNING", "HTTP 404 | GET /api/stream/vazio | Job not found"],
+["http", "GET /api/stream/vazio", {}, 404, "application/json", {"error": "http_error", "detail": "Job not found", "code": 404}],
+["http", "GET /api/jobs", {}, 200, "application/json", {"total": 5, "items": [{"id": "mínimo", "status": "error", "model_name": null, "original_skill": "...", "updated_at": 1750027200.0}, {"id": "parcial", "status": "error", "model_name": null, "original_skill": "@bb567ce835e47caf", "updated_at": 1750027200.0}, {"id": "pronto_sem_resto", "status": "completed", "model_name": null, "original_skill": "...", "updated_at": 1749999998.0}, {"id": "sem_status", "status": "unknown", "model_name": null, "original_skill": "@bb567ce835e47caf", "updated_at": 1749999997.0}, {"id": "vazio", "status": "unknown", "model_name": null, "original_skill": "...", "updated_at": 1749999996.0}], "skip": 0, "limit": 50}]
+],
+"arquivos": {
+"src/outputs/jobs/mínimo.json": {"sha": "6488b6a73a314f7b", "json": {"id": "mínimo", "status": "error", "original_skill": "", "result": null, "logs": [], "mcts_nodes": [], "model_name": null, "model_prefix": null, "regras_adicionais": ""}},
+"src/outputs/jobs/parcial.json": {"sha": "50183b46887b03fe", "json": {"id": "parcial", "status": "error", "original_skill": "@5a35925d03a391bc", "result": null, "logs": ["a"], "mcts_nodes": [], "model_name": null, "model_prefix": null, "regras_adicionais": ""}}
+}
+}

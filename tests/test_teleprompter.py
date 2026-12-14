@@ -1,22 +1,22 @@
 """Testes para o módulo teleprompter.py — cobrindo edge cases críticos."""
 
-import pytest
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from src.drift.models import DriftMeasurementError
+from src.experience_store import SqliteExperienceStore
 from src.teleprompter import (
     _build_trainset,
     _evaluate_drift_gate,
     compilar_avaliador,
 )
-from src.drift.exceptions import DriftMeasurementError
-from src.domain.store_interfaces import IExperienceStore
-
 
 # ── Fixtures ─────────────────────────────────────────────
 
 @pytest.fixture
 def mock_store():
-    store = MagicMock(spec=IExperienceStore)
+    store = MagicMock(spec=SqliteExperienceStore)
     store.experiences = []
     return store
 
@@ -34,7 +34,7 @@ def mock_experience():
 
 class TestBuildTrainset:
     def test_empty_store_returns_empty(self):
-        store = MagicMock(spec=IExperienceStore)
+        store = MagicMock(spec=SqliteExperienceStore)
         store.experiences = []
         result = _build_trainset(store, min_reward=0.8)
         assert result == []
@@ -106,9 +106,8 @@ class TestEvaluateDriftGate:
         candidate = tmp_path / 'candidate.json'
         candidate.write_text('{}')
         out = tmp_path / 'out.json'
-        output_dir = tmp_path
 
-        result = _evaluate_drift_gate(candidate, out, output_dir)
+        result = _evaluate_drift_gate(candidate, out)
         assert result == 'golden_required'
         assert not candidate.exists()  # candidato foi deletado
 
@@ -116,7 +115,7 @@ class TestEvaluateDriftGate:
     @patch('src.teleprompter.get_drift_thresholds')
     @patch('src.teleprompter._measure_drift')
     @patch('src.teleprompter.load_drift_cache')
-    @patch('src.teleprompter._gate_decision')
+    @patch('src.teleprompter.avaliar_candidato')
     @patch('src.teleprompter._persist_candidate')
     def test_golden_present_drift_measurement_error_fail_closed(
         self, mock_persist, mock_gate, mock_load_cache,
@@ -137,9 +136,8 @@ class TestEvaluateDriftGate:
         candidate = tmp_path / 'candidate.json'
         candidate.write_text('{}')
         out = tmp_path / 'out.json'
-        output_dir = tmp_path
 
-        result = _evaluate_drift_gate(candidate, out, output_dir)
+        result = _evaluate_drift_gate(candidate, out)
         assert result == 'measurement_error'
         assert not candidate.exists()
 
@@ -147,7 +145,7 @@ class TestEvaluateDriftGate:
     @patch('src.teleprompter.get_drift_thresholds')
     @patch('src.teleprompter._measure_drift')
     @patch('src.teleprompter.load_drift_cache')
-    @patch('src.teleprompter._gate_decision')
+    @patch('src.teleprompter.avaliar_candidato')
     @patch('src.teleprompter._persist_candidate')
     def test_gate_rejects_candidate(
         self, mock_persist, mock_gate, mock_load_cache,
@@ -176,9 +174,8 @@ class TestEvaluateDriftGate:
         candidate = tmp_path / 'candidate.json'
         candidate.write_text('{}')
         out = tmp_path / 'out.json'
-        output_dir = tmp_path
 
-        result = _evaluate_drift_gate(candidate, out, output_dir)
+        result = _evaluate_drift_gate(candidate, out)
         assert result == 'drift_rejected'
         assert not candidate.exists()
         mock_persist.assert_not_called()
@@ -187,7 +184,7 @@ class TestEvaluateDriftGate:
     @patch('src.teleprompter.get_drift_thresholds')
     @patch('src.teleprompter._measure_drift')
     @patch('src.teleprompter.load_drift_cache')
-    @patch('src.teleprompter._gate_decision')
+    @patch('src.teleprompter.avaliar_candidato')
     @patch('src.teleprompter._persist_candidate')
     def test_gate_accepts_and_persists(
         self, mock_persist, mock_gate, mock_load_cache,
@@ -217,9 +214,8 @@ class TestEvaluateDriftGate:
         candidate = tmp_path / 'candidate.json'
         candidate.write_text('{}')
         out = tmp_path / 'out.json'
-        output_dir = tmp_path
 
-        result = _evaluate_drift_gate(candidate, out, output_dir)
+        result = _evaluate_drift_gate(candidate, out)
         assert result == 'compiled'
         mock_persist.assert_called_once()
 
@@ -234,7 +230,7 @@ class TestEvaluateDriftGate:
 # são: lock já adquirido (no_data) e lock liberado após exceção.
 
 class TestCompilarAvaliador:
-    @patch('src.teleprompter.create_experience_store')
+    @patch('src.teleprompter.SqliteExperienceStore')
     @patch('src.teleprompter._build_trainset')
     @patch('src.teleprompter._run_teleprompt')
     @patch('src.teleprompter._evaluate_drift_gate')
@@ -252,7 +248,7 @@ class TestCompilarAvaliador:
         result = compilar_avaliador()
         assert result in ('compiled', 'no_data')  # depende se lock já está em uso
 
-    @patch('src.teleprompter.create_experience_store')
+    @patch('src.teleprompter.SqliteExperienceStore')
     @patch('src.teleprompter._build_trainset')
     def test_empty_trainset_returns_no_data(self, mock_build, mock_store_factory, mock_store):
         """Store sem experiências → retorna 'no_data'."""

@@ -1,0 +1,17 @@
+{
+"acontece": [
+["tela", "@61771c94276e3136"],
+["arquivo", "src/outputs/strategies/discovered_strategies_id1.json", {"sha": "a86c34c539329f02", "json": {"mutador_cognitivo": {"name": "Mutador Cognitivo", "prompt": "@071e92b76e8e5ee4"}, "compressao_formalizacao": {"name": "Compressão e Formalização", "prompt": "@29b12dbbb0ab70d1"}, "enriquecimento_exemplos": {"name": "Enriquecimento com Exemplos", "prompt": "@5b221808f1702ee1"}, "reorganizacao_falha": {"name": "Reorganização por Prioridade de Falha", "prompt": "@4f31b1e6f6809fd0"}, "preservacao_blocos": {"name": "Preservação Seletiva de Blocos", "prompt": "@97cbc3bb828f2205"}, "variacao_tom": {"name": "Variação de Tom e Registro", "prompt": "@dac4d5a75542df00"}, "reestruturacao_formato": {"name": "Reestruturação de Formato", "prompt": "@8c2f9e1d7cade6c9"}, "especificacao_contexto": {"name": "Especificação de Contexto de Uso", "prompt": "@28190c8cd084f0c1"}}}],
+["tela", "@f8c532684f20e6b1"],
+["modelo", "pedidos", "@5562ca963bb97228", [["system", {"partes": ["@f491411738959b47", "[[ ## skill ## ]]\n{skill}\n\n", "[[ ## quantidade ## ]]\n{quantidade}\n\n", "@bff0417da7bce6c0", "@f83a7d3a39073a4b"]}], ["user", {"partes": ["@1a23aa81a266d12e", "@56e13d198193d10e", "@fc3037a719dbece6", "[[ ## completed ## ]]`."]}]], "Exception: O provedor falhou."],
+["modelo", "pedidos", "@5562ca963bb97228", [["system", {"partes": ["@f491411738959b47", "[[ ## skill ## ]]\n{skill}\n\n", "[[ ## quantidade ## ]]\n{quantidade}\n\n", "@bff0417da7bce6c0", "@f83a7d3a39073a4b"]}], ["user", {"partes": ["@1a23aa81a266d12e", "@56e13d198193d10e", "@fc3037a719dbece6", "[[ ## completed ## ]]`."]}]], "Exception: O provedor falhou."],
+["modelo", "pedidos", "@5562ca963bb97228", [["system", {"partes": ["@f491411738959b47", "[[ ## skill ## ]]\n{skill}\n\n", "[[ ## quantidade ## ]]\n{quantidade}\n\n", "@bff0417da7bce6c0", "@f83a7d3a39073a4b"]}], ["user", {"partes": ["@1a23aa81a266d12e", "@56e13d198193d10e", "@fc3037a719dbece6", "[[ ## completed ## ]]`."]}]], "Exception: O provedor falhou."],
+["tela", "@670d17a6e7120fe0"],
+["erro", "@18ec64da394876ac"],
+["tela", "@2c3a9194907af29a"]
+],
+"arquivos": {
+"src/outputs/experiences/experiences.db": {"esquema": ["@faebc923480e6678", "CREATE INDEX idx_delta ON experiences(delta_reward)", "CREATE INDEX idx_skill_hash ON experiences(skill_hash)", "CREATE INDEX idx_strategy ON experiences(mutation_strategy)", "CREATE INDEX idx_timestamp ON experiences(timestamp)", "CREATE TABLE sqlite_sequence(name,seq)"], "linhas": []},
+"src/outputs/strategies/discovered_strategies_id1.json": {"sha": "6ebb8fb9da6229a0", "json": {"mutador_cognitivo": {"name": "Mutador Cognitivo", "prompt": "@071e92b76e8e5ee4"}, "compressao_formalizacao": {"name": "Compressão e Formalização", "prompt": "@29b12dbbb0ab70d1"}, "enriquecimento_exemplos": {"name": "Enriquecimento com Exemplos", "prompt": "@5b221808f1702ee1"}, "reorganizacao_falha": {"name": "Reorganização por Prioridade de Falha", "prompt": "@4f31b1e6f6809fd0"}, "preservacao_blocos": {"name": "Preservação Seletiva de Blocos", "prompt": "@97cbc3bb828f2205"}, "variacao_tom": {"name": "Variação de Tom e Registro", "prompt": "@dac4d5a75542df00"}, "reestruturacao_formato": {"name": "Reestruturação de Formato", "prompt": "@8c2f9e1d7cade6c9"}, "especificacao_contexto": {"name": "Especificação de Contexto de Uso", "prompt": "@28190c8cd084f0c1"}}}
+}
+}

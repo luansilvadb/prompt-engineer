@@ -1,15 +1,18 @@
-import pytest
+import json
 import time
 from unittest.mock import patch
+
+import pytest
+
 from src.experience_store import (
     Experience,
-    _tokenize,
-    _compute_tf,
+    SqliteExperienceStore,
     _compute_idf,
+    _compute_tf,
     _cosine_similarity,
+    _tokenize,
     hash_instruction,
 )
-from src.experience_store_sqlite import SqliteExperienceStore
 
 
 def test_experience_model():
@@ -25,27 +28,26 @@ def test_experience_model():
         parent_instruction="old inst"
     )
 
-    d = exp.to_dict()
-    assert d['skill_hash'] == "hash1"
-    assert d['mutation_strategy'] == "mut_strat"
-    assert d['delta_reward'] == 0.5
-    assert d['absolute_reward'] == 1.5
-    assert d['feedback'] == "This is a feedback"
-    assert d['timestamp'] == 100.0
-    assert d['parent_instruction_hash'] == "hash0"
-    assert d['instruction'] == "new inst"
-    assert d['parent_instruction'] == "old inst"
+    store = SqliteExperienceStore(db_path=":memory:")
+    store.add(exp)
+    assert store.experiences == [exp]
 
-    exp2 = Experience.from_dict(d)
-    assert exp2.skill_hash == exp.skill_hash
-    assert exp2.mutation_strategy == exp.mutation_strategy
-    assert exp2.delta_reward == exp.delta_reward
-    assert exp2.absolute_reward == exp.absolute_reward
-    assert exp2.feedback == exp.feedback
-    assert exp2.timestamp == exp.timestamp
-    assert exp2.parent_instruction_hash == exp.parent_instruction_hash
-    assert exp2.instruction == exp.instruction
-    assert exp2.parent_instruction == exp.parent_instruction
+
+def test_experience_without_timestamp_is_from_now():
+    before = time.time()
+    assert Experience("h", "s", 0.0, 0.0, "f").timestamp >= before
+
+
+def test_import_of_the_old_json_lines_log(tmp_path):
+    good = {"skill_hash": "h", "mutation_strategy": "s", "delta_reward": 0.1, "absolute_reward": 0.5, "feedback": "f"}
+    log = tmp_path / "experience_log.jsonl"
+    log.write_text(json.dumps({**good, "timestamp": 5.0, "campo_antigo": 1}) + "\n\n{quebrado\n{}\n", encoding="utf-8")
+    with patch("src.experience_store.EXPERIENCES_DIR", tmp_path):
+        store = SqliteExperienceStore(db_path=":memory:")
+    assert store.experiences == [Experience(**good, timestamp=5.0)]
+    assert not log.exists()
+    assert (tmp_path / "experience_log.jsonl.bak").exists()
+
 
 def test_tokenize():
     text = "A e o de gato cachorro the and running"
@@ -92,7 +94,7 @@ def test_hash_instruction():
 
 def test_experience_store_lifecycle(tmp_path):
     db_path = tmp_path / "test.db"
-    with patch("src.experience_store_sqlite.DB_PATH", db_path):
+    with patch("src.experience_store.DB_PATH", db_path):
         store = SqliteExperienceStore(gamma=0.9, max_experiences=3)
 
         # Test initial state
@@ -128,7 +130,7 @@ def test_experience_store_lifecycle(tmp_path):
 
 def test_experience_store_query_similar(tmp_path):
     db_path = tmp_path / "test.db"
-    with patch("src.experience_store_sqlite.DB_PATH", db_path):
+    with patch("src.experience_store.DB_PATH", db_path):
         store = SqliteExperienceStore(gamma=0.9, max_experiences=10)
 
         now = time.time()
@@ -147,7 +149,7 @@ def test_experience_store_query_similar(tmp_path):
 
 def test_experience_store_strategy_stats(tmp_path):
     db_path = tmp_path / "test.db"
-    with patch("src.experience_store_sqlite.DB_PATH", db_path):
+    with patch("src.experience_store.DB_PATH", db_path):
         store = SqliteExperienceStore()
 
         exp1 = Experience("h1", "strat1", 0.2, 1.0, "f1")
@@ -164,11 +166,9 @@ def test_experience_store_strategy_stats(tmp_path):
         assert stats["strat1"]["count"] == 2
         assert pytest.approx(stats["strat1"]["total_delta"]) == 0.6
         assert pytest.approx(stats["strat1"]["mean_delta"]) == 0.3
-        assert pytest.approx(stats["strat1"]["total_reward"]) == 3.0
 
         assert "strat2" in stats
         assert stats["strat2"]["count"] == 1
         assert pytest.approx(stats["strat2"]["total_delta"]) == 0.3
         assert pytest.approx(stats["strat2"]["mean_delta"]) == 0.3
-        assert pytest.approx(stats["strat2"]["total_reward"]) == 1.5
         store.close()

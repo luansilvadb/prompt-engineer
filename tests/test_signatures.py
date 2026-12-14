@@ -1,15 +1,14 @@
 import pytest
 from pydantic import ValidationError
+
 from src.signatures import (
-    RaciocinioCognitivo,
-    MutadorCognitivoOutput,
-    _validate_raciocinio,
-    Avaliacao,
-    AvaliacaoModoB,
     SCORE_WEIGHTS,
+    Avaliacao,
+    MutadorCognitivoOutput,
+    RaciocinioCognitivo,
+    _validate_raciocinio,
     calcular_composite,
     calcular_delta_reward,
-    funcao_de_recompensa,
 )
 
 
@@ -157,21 +156,6 @@ def test_mutador_cognitivo_agent_input_fields():
 # ---------------------------------------------------------------------------
 
 
-def _avaliacao_modo_b(*, crit=True, defects=None, note=80.0, feedback="fb"):
-    """Fábrica de AvaliacaoModoB com notas uniformes p/ asserts determinísticos."""
-    return AvaliacaoModoB(
-        manteve_regras_criticas=crit,
-        nota_clareza=note,
-        nota_formatacao=note,
-        nota_robustez=note,
-        nota_densidade_informacional=note,
-        nota_acionabilidade=note,
-        nota_anti_fragilidade=note,
-        feedback_detalhado=feedback,
-        defeitos_encontrados=defects if defects is not None else [],
-    )
-
-
 class _NotaHolder:
     """Objeto simples expondo apenas os atributos nota_* p/ calcular_composite."""
     def __init__(self, value):
@@ -267,72 +251,6 @@ def test_delta_reward_custom_alpha_changes_balance():
     assert calcular_delta_reward(0.8, 0.5, alpha=1.0) == pytest.approx(0.8)
     # alpha=0.0 → peso total no delta (limitado a melhorias).
     assert calcular_delta_reward(0.8, 0.5, alpha=0.0) == pytest.approx(0.3)
-
-
-# --- funcao_de_recompensa ---------------------------------------------------
-
-
-def test_funcao_recompensa_happy_path_no_defects():
-    av = _avaliacao_modo_b(note=80.0)
-    score, feedback = funcao_de_recompensa(lambda **kw: av, "orig", "opt", "regras")
-    assert score == pytest.approx(0.8)
-    assert feedback == "fb"
-
-
-def test_funcao_recompensa_critical_rules_violated_returns_zero():
-    # Hard-gate: quebra de regra crítica zera a recompensa, preservando feedback.
-    av = _avaliacao_modo_b(crit=False, note=95.0)
-    score, feedback = funcao_de_recompensa(lambda **kw: av, "orig", "opt", "regras")
-    assert score == 0.0
-    assert feedback == "fb"
-
-
-def test_funcao_recompensa_defects_apply_linear_penalty():
-    # 3 defeitos → -0.3 sobre o composite base 0.8.
-    av = _avaliacao_modo_b(note=80.0, defects=['d1', 'd2', 'd3'])
-    score, feedback = funcao_de_recompensa(lambda **kw: av, "orig", "opt", "regras")
-    assert score == pytest.approx(0.5)
-    # Feedback trocado pelo bullet-list de defeitos.
-    assert feedback.startswith("DEFEITOS")
-    for d in ('d1', 'd2', 'd3'):
-        assert d in feedback
-
-
-def test_funcao_recompensa_defect_penalty_floors_at_zero():
-    # Muitos defeitos + nota baixa → clamp em 0, nunca negativo.
-    av = _avaliacao_modo_b(note=10.0, defects=['d'] * 20)  # penalty -2.0
-    score, _ = funcao_de_recompensa(lambda **kw: av, "orig", "opt", "regras")
-    assert score == 0.0
-
-
-def test_funcao_recompensa_empty_defects_list_is_happy_path():
-    # defeitos_encontrados=[] é falsy → não aciona penalty.
-    av = _avaliacao_modo_b(note=80.0, defects=[])
-    score, feedback = funcao_de_recompensa(lambda **kw: av, "orig", "opt", "regras")
-    assert score == pytest.approx(0.8)
-    assert feedback == "fb"
-
-
-def test_funcao_recompensa_exception_returns_zero_and_error_message():
-    # Fail-closed: qualquer exceção do juiz → (0.0, mensagem de erro).
-    def exploding_judge(**kw):
-        raise RuntimeError("DSPy offline")
-    score, feedback = funcao_de_recompensa(exploding_judge, "orig", "opt", "regras")
-    assert score == 0.0
-    assert "Erro interno" in feedback
-    assert "DSPy offline" in feedback
-
-
-def test_funcao_recompensa_forwards_all_arguments_to_judge():
-    # Contrato: o juiz recebe exatamente skill_original/skill_otimizada/regras.
-    received = {}
-    def capturing_judge(**kw):
-        received.update(kw)
-        return _avaliacao_modo_b()
-    funcao_de_recompensa(capturing_judge, "ORIG", "OPT", "REGRAS")
-    assert received == {"skill_original": "ORIG",
-                        "skill_otimizada": "OPT",
-                        "regras_adicionais": "REGRAS"}
 
 
 # --- Avaliacao note validation (judge output contract) ---------------------

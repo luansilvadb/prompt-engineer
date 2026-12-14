@@ -10,7 +10,7 @@ sse-starlette>=1.8.0     # Server-Sent Events (routers/jobs.py)
 
 sentence-transformers>=2.7.0  # MiniLM embeddings (src/semantic_evaluator.py)
 torch>=2.2.0             # PyTorch backend for sentence-transformers
-textstat>=0.7.3          # Readability + TTR heuristics (src/heuristic_evaluator.py)
+textstat>=0.7.3          # Word count (src/context_audit.py)
 
 pywebview>=4.4.0         # Native desktop window (desktop.py)
 

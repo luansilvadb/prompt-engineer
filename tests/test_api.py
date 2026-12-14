@@ -1,10 +1,9 @@
+import json
 from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 
-# Mock components before importing the app to avoid side effects during setup/run
-with patch("src.store.init_store"), \
-     patch("src.config.setup"):
-    from src.api import app
+from src.api import app
 
 client = TestClient(app)
 
@@ -45,6 +44,27 @@ def test_stop_optimization_not_found():
     response = client.post("/api/stop/non-existent-id")
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
+
+def test_stream_of_an_interrupted_job_saves_every_field(tmp_path, monkeypatch):
+    """O programa fechou no meio da otimização: ao reabrir, o job vira erro e o arquivo fica completo."""
+    monkeypatch.setattr("src.store.JOBS_DIR", tmp_path)
+    path = tmp_path / "interrompido.json"
+    path.write_text('{"status": "running", "original_skill": "Seja útil.", "desconhecido": 1}', encoding="utf-8")
+
+    response = client.get("/api/stream/interrompido")
+
+    assert "event: end\r\ndata: error" in response.text
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "id": "interrompido",
+        "status": "error",
+        "original_skill": "Seja útil.",
+        "result": None,
+        "logs": [],
+        "mcts_nodes": [],
+        "model_name": None,
+        "model_prefix": None,
+        "regras_adicionais": "",
+    }
 
 @patch("src.services.OptimizationService.execute")
 def test_start_optimization(mock_execute):
