@@ -48,7 +48,8 @@ export class ConfigViewModel extends ViewModelBase {
             });
 
             if (!res.ok) {
-                throw new Error(`HTTP ${res.status}`);
+                const { detail } = await res.json().catch(() => ({}));
+                throw new Error(typeof detail === 'string' ? detail : `HTTP ${res.status}`);
             }
         } catch (e) {
             console.error('Erro ao salvar config no backend:', e);
