@@ -384,6 +384,8 @@ def _read_dotenv() -> dict[str, str]:
 
 def _write_dotenv(updates: dict[str, str]) -> None:
     """Atualiza/insere/remove chaves no .env preservando o restante do arquivo."""
+    # O dotenv descarta aspas e espaços em volta: um valor só com eles está vazio.
+    updates = {key: value.strip(" \"'") for key, value in updates.items()}
     for value in updates.values():
         # O que muda outra linha do .env, copia outra variável ou não cabe no ambiente do Windows.
         if not value.isprintable() or "${" in value or len(value) > 2000:

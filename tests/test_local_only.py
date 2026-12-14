@@ -223,6 +223,11 @@ def test_optimize_in_normal_use(body, expected, saved, sent):
     assert sent == [expected]
 
 
+def test_optimize_with_a_blank_key_does_not_fall_back_to_the_saved_one(saved, sent):
+    optimize(apiBase=OTHER, apiKey=" ")
+    assert KEY not in [key for _, key, _ in sent]
+
+
 def test_address_without_any_saved_key_needs_no_key(env_file, sent):
     assert optimize(modelName="m", apiBase=OTHER).status_code == 200
     assert client.post("/api/config", json={"apiBase": OTHER}).status_code == 200
@@ -248,7 +253,9 @@ def test_command_line_uses_the_saved_pair(saved, sent):
         {"apiBase": OTHER},
         {"apiBase": ""},
         {"apiBase": OTHER, "apiKey": ""},
-        {"apiBase": OTHER, "apiKey": '"aspas-sem-fim'},
+        {"apiBase": OTHER, "apiKey": " "},
+        {"apiBase": OTHER, "apiKey": '""'},
+        {"apiBase": OTHER, "apiKey": """ " ' " """},
         {"apiBase": OTHER, "apiKey": "${API_KEY}"},
         {"apiBase": OTHER + "/${API_KEY}", "apiKey": "digitada"},
         {"apiBase": OTHER, "apiKey": "nulo\0"},
@@ -267,6 +274,14 @@ def test_saving_does_not_take_the_saved_key_elsewhere(body, saved, sent, monkeyp
     assert (saved.read_bytes() if saved.exists() else None) == before
     optimize()
     assert sent == [(SAVED, KEY, "openai/modelo")]
+
+
+@pytest.mark.parametrize("typed", [" digitada ", '"digitada"', '"digitada'])
+def test_spaces_and_quotes_around_the_typed_key_are_ignored(typed, saved, sent, monkeypatch):
+    assert client.post("/api/config", json={"apiBase": OTHER, "apiKey": typed}).status_code == 200
+    assert "API_KEY=digitada\n" in saved.read_text(encoding="utf-8")
+    optimize(modelName="m", modelPrefix="openai")
+    assert sent == [(OTHER, "digitada", "openai/m")]
 
 
 def test_saving_in_steps_does_not_take_another_saved_key(env_file, sent, monkeypatch):
