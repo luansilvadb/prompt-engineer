@@ -13,6 +13,7 @@ qual é qual. Empate e erro de chamada não são vitória.
 
 import random
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import Future
@@ -27,6 +28,7 @@ from src.utils.fresh_answers import fresh_answers
 REQUESTS = 3  # em cada duelo e na prova final
 WINS_NEEDED = 2  # no duelo; a prova final exige todos
 MAX_SIZE_RATIO = 4
+RETRY_PAUSE_S = 5  # antes de repetir as chamadas que falharam na prova final
 # Nota de quem empata consigo mesma. Quem vence o duelo tem 2/3 ou 1, sempre acima.
 NEUTRAL_SCORE = 0.5
 
@@ -88,6 +90,7 @@ class Verdict:
     note: str
     duels: tuple[Duel, ...] = ()  # os que chegaram ao fim
     barred: bool = False  # recusada pelo próprio texto, antes de responder: dá para corrigir
+    undecided: bool = False  # não venceu, mas por falha nas chamadas: poderia ter vencido
 
 
 class PracticalProof:
@@ -165,21 +168,15 @@ class PracticalProof:
         """Prova final, uma vez por otimização: pedidos e respostas novos, e cada par julgado nas duas ordens.
 
         Vence o pedido quem vence nas duas, e aprova só quem vence os 3. Assim, o juiz que prefere sempre
-        o mesmo lado nunca aprova, e o que responde ao acaso aprova no máximo 1 em 64. A primeira linha da
-        nota completa a frase "nova versão aprovada: ..." ou "a original foi mantida: ..."."""
+        o mesmo lado nunca aprova, e o que responde ao acaso aprova no máximo 1 em 64. Só a chamada que
+        falha é repetida, uma vez: derrota e empate ficam como estão. A primeira linha da nota completa a
+        frase "nova versão aprovada: ..." ou "a original foi mantida: ..."."""
         try:
             with fresh_answers():
-                asked = [
-                    (r, self._submit(self._answer, self._original, r), self._submit(self._answer, finalist, r))
-                    for r in self._reserved
-                ]
-                answered = [(r, self._wait(old), self._wait(new)) for r, old, new in asked]
-                futures = [
-                    self._submit(self._duel, r, old, new, new_is_a)
-                    for r, old, new in answered
-                    for new_is_a in (True, False)
-                ]
-                duels = [self._wait(future) for future in futures]
+                skills = (self._original, finalist)
+                texts = self._run_all([(self._answer, skill, r) for r in self._reserved for skill in skills])
+                answered = zip(self._reserved, texts[::2], texts[1::2], strict=True)
+                duels = self._run_all([(self._duel, *each, side) for each in answered for side in (True, False)])
         except Exception as e:
             why = "não deu tempo de terminar" if isinstance(e, TimeoutError) else "o modelo falhou durante"
             return Verdict(False, 0.0, f"{why} a prova final da melhor versão.\n- {str(e)[:200] or type(e).__name__}")
@@ -249,11 +246,12 @@ class PracticalProof:
             count[_WIN] / REQUESTS,
             f"Respondeu melhor que a campeã em {count[_WIN]} de {len(duels)} ataques.\n{notes}",
             tuple(duel for duel in duels if duel.outcome != _ERROR),
+            # Com erros, só é derrota de verdade se nem os pedidos que falharam dariam a vitória.
+            undecided=not approved and count[_WIN] + count[_ERROR] >= WINS_NEEDED,
         )
         if approved:
             return "", verdict
-        # Com erros, só é derrota de verdade se nem os pedidos que falharam dariam a vitória.
-        return "erro" if count[_WIN] + count[_ERROR] >= WINS_NEEDED else "prova", verdict
+        return "erro" if verdict.undecided else "prova", verdict
 
     def _compare_on(self, candidate: str, request: str, champion_answer: str) -> Duel:
         answer = self._answer(candidate, request)
@@ -284,6 +282,22 @@ class PracticalProof:
             raise
         self._on_call(False)
         return result
+
+    def _run_all(self, calls: list[tuple]) -> list:
+        """O resultado de cada ``(função, *argumentos)``, todas ao mesmo tempo. As que falham têm mais uma chance."""
+        results: dict[int, Any] = {}
+        for last_try in (False, True):
+            futures = {i: self._submit(*call) for i, call in enumerate(calls) if i not in results}
+            for i, future in futures.items():
+                try:
+                    results[i] = self._wait(future)
+                except Exception:
+                    if last_try:
+                        raise
+            if len(results) == len(calls):
+                break
+            time.sleep(self._time_left(RETRY_PAUSE_S))
+        return [results[i] for i in range(len(calls))]
 
     def _wait(self, future: Future, calls: int = 1) -> Any:
         try:

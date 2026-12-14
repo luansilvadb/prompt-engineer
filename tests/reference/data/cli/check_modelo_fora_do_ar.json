@@ -1,6 +1,6 @@
 {
 "acontece": [
-["tela", "@d1c23ddf7bf147f4"],
+["tela", "@427951b477dd3738"],
 ["modelo", "pedidos", "@016fbd3d72af2ef7", [["system", {"partes": ["@f491411738959b47", "[[ ## skill ## ]]\n{skill}\n\n", "[[ ## quantidade ## ]]\n{quantidade}\n\n", "@bff0417da7bce6c0", "@f83a7d3a39073a4b"]}], ["user", {"partes": ["@1a23aa81a266d12e", "@a3b524f85885dca2", "@fc3037a719dbece6", "[[ ## completed ## ]]`."]}]], "Exception: O provedor falhou."],
 ["modelo", "pedidos", "@016fbd3d72af2ef7", [["system", {"partes": ["@f491411738959b47", "[[ ## skill ## ]]\n{skill}\n\n", "[[ ## quantidade ## ]]\n{quantidade}\n\n", "@bff0417da7bce6c0", "@f83a7d3a39073a4b"]}], ["user", {"partes": ["@1a23aa81a266d12e", "@a3b524f85885dca2", "@fc3037a719dbece6", "[[ ## completed ## ]]`."]}]], "Exception: O provedor falhou."],
 ["modelo", "pedidos", "@016fbd3d72af2ef7", [["system", {"partes": ["@f491411738959b47", "[[ ## skill ## ]]\n{skill}\n\n", "[[ ## quantidade ## ]]\n{quantidade}\n\n", "@bff0417da7bce6c0", "@f83a7d3a39073a4b"]}], ["user", {"partes": ["@1a23aa81a266d12e", "@a3b524f85885dca2", "@fc3037a719dbece6", "[[ ## completed ## ]]`."]}]], "Exception: O provedor falhou."],

@@ -277,16 +277,43 @@ def test_para_apos_duas_rodadas_seguidas_sem_avanco(optimize, moves, expected):
     assert "2 rodadas seguidas sem avanço. A busca terminou." in logs
 
 
-def test_rodada_que_falha_conta_como_sem_avanco(optimize):
+def test_rodada_que_falha_nao_conta_como_sem_avanco_e_espera_antes_da_proxima(optimize, monkeypatch):
+    lm, pauses = FakeLM(WORSE, HABIT), []
+    invent, works = lm._inventor, iter([True, False, False, True, False, False, True, True])
+    lm._inventor = lambda *args: invent(*args) if next(works) else {"diagnostico": "d", "ideias": "[]"}
+    monkeypatch.setattr("time.sleep", pauses.append)
+
+    job, logs = optimize(lm, num_threads=1)
+
+    assert job.result == evolved("Habit 2.")
+    assert rounds(logs) == 8
+    assert "[!] A rodada 3 falhou: o inventor não trouxe nenhuma ideia." in logs
+    assert "2 rodadas seguidas sem avanço. A busca terminou." in logs
+    assert pauses == [30] * 4
+
+
+def test_tres_rodadas_seguidas_com_falha_encerram_a_busca(optimize):
     lm = FakeLM()
     lm._inventor = lambda fields, turn: {"diagnostico": "d", "ideias": "[]"}
 
     job, logs = optimize(lm, num_threads=1)
 
     assert job.result == ORIGINAL
-    assert rounds(logs) == 2
-    assert "[!] A rodada 2 falhou: o inventor não trouxe nenhuma ideia." in logs
+    assert rounds(logs) == 3
+    assert "3 rodadas seguidas falharam. A busca terminou." in logs
     assert "A skill original foi mantida: nenhuma versão nova chegou a ser gerada." in logs
+
+
+def test_rodada_em_que_o_juiz_nao_respondeu_conta_como_falha(optimize):
+    lm = FakeLM(HABIT, HABIT)
+    judge, broken = lm._judge, iter(["sem formato"] * 3)  # os 3 duelos da rodada 1
+    lm._judge = lambda *args: next(broken, None) or judge(*args)
+
+    job, logs = optimize(lm, num_threads=1)
+
+    assert job.result == evolved("Habit 2.")
+    assert "[!] A rodada 1 falhou: nenhuma ideia pôde ser testada até o fim." in logs
+    assert rounds(logs) == 4
 
 
 def test_o_que_o_usuario_quer_melhorar_chega_a_atacante_inventor_autor_e_juiz(optimize):

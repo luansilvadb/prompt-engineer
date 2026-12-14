@@ -76,11 +76,11 @@
 ["modelo", "juiz", "@016fbd3d72af2ef7", [["system", {"partes": ["@7dc6e5a56be43c27", "[[ ## objetivo ## ]]\n{objetivo}\n\n", "[[ ## pedido ## ]]\n{pedido}\n\n", "[[ ## resposta_a ## ]]\n{resposta_a}\n\n", "[[ ## resposta_b ## ]]\n{resposta_b}\n\n", "[[ ## motivo ## ]]\n{motivo}\n\n", "@75d7e92ec06479c1", "[[ ## falha ## ]]\n{falha}\n\n", "@4ed5dcafdddd5f9b"]}], ["user", {"partes": ["@85e1d0acddc6c1e2", "[[ ## pedido ## ]]\nGrill me about plan 2.\n\n", "@d4bfd7d8eba4f1d4", "@6afdbf18dad13363", "[[ ## motivo ## ]]`, then `", "@3f3bd09cb6028578", "[[ ## falha ## ]]`, and then ending with the marker for `", "[[ ## completed ## ]]`."]}]], {"partes": ["[[ ## motivo ## ]]\nUma pergunta por vez.\n\n", "[[ ## vencedora ## ]]\nB\n\n", "[[ ## falha ## ]]\nNenhuma disse como medir o resultado.\n\n", "[[ ## completed ## ]]"]}],
 ["tela", "@78ec609fa2d42c61"],
 ["digitado", ""],
-["tela", "@ead172fac0c677a7"]
+["tela", "@00b4e1d3110d2450"]
 ],
 "arquivos": {
-"outputs/strategies/checkpoint_id1.json": {"sha": "f796aec732f3d92e", "json": {"instruction": "@2570c65109df5603", "score": 1.0, "strategy": "Ideia 1.2 (xadrez)", "depth": 1, "timestamp": "2025-06-15T15:29:59"}},
-"src/outputs/experiences/experiences.db": {"esquema": ["@faebc923480e6678", "CREATE INDEX idx_delta ON experiences(delta_reward)", "CREATE INDEX idx_skill_hash ON experiences(skill_hash)", "CREATE INDEX idx_strategy ON experiences(mutation_strategy)", "CREATE INDEX idx_timestamp ON experiences(timestamp)", "CREATE TABLE sqlite_sequence(name,seq)"], "linhas": [[1, "490b4b5d1a7520f2", "Ideia 1.2 (xadrez)", 0.5, 1.0, "@a0b971ab9e375118", 1750001399.0, "490b4b5d1a7520f2", "@2570c65109df5603", "@5a35925d03a391bc"]]},
-"src/outputs/skills/skill_otimizada_20250615_153115.md": "@736d59c84a6208b1"
+"outputs/strategies/checkpoint_id1.json": {"sha": "b4125ee5836ab2b9", "json": {"instruction": "@2570c65109df5603", "score": 1.0, "strategy": "Ideia 1.2 (xadrez)", "depth": 1, "timestamp": "2025-06-15T15:33:59"}},
+"src/outputs/experiences/experiences.db": {"esquema": ["@faebc923480e6678", "CREATE INDEX idx_delta ON experiences(delta_reward)", "CREATE INDEX idx_skill_hash ON experiences(skill_hash)", "CREATE INDEX idx_strategy ON experiences(mutation_strategy)", "CREATE INDEX idx_timestamp ON experiences(timestamp)", "CREATE TABLE sqlite_sequence(name,seq)"], "linhas": [[1, "490b4b5d1a7520f2", "Ideia 1.2 (xadrez)", 0.5, 1.0, "@a0b971ab9e375118", 1750001639.0, "490b4b5d1a7520f2", "@2570c65109df5603", "@5a35925d03a391bc"]]},
+"src/outputs/skills/skill_otimizada_20250615_153515.md": "@736d59c84a6208b1"
 }
 }

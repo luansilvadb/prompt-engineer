@@ -28,6 +28,7 @@ const historyView = new HistoryView(historyVm);
 let activeEventSource = null;
 let currentJobId = null;
 let stateOriginalSkill = '';
+let stateImprovement = ''; // o que o usuário quis melhorar nela
 let stateOptimizedSkill = '';
 
 // ── Mensagem inicial no console ─────────────────────────────────────────────
@@ -238,7 +239,8 @@ historyVm.addEventListener('jobDetailsLoaded', (e) => {
     // 4. Restaurar inputs visuais e painéis
     stateOriginalSkill = job.original_skill || '';
     el.originalSkillInput.value = stateOriginalSkill;
-    el.improveInput.value = job.regras_adicionais || '';
+    stateImprovement = job.regras_adicionais || '';
+    el.improveInput.value = stateImprovement;
 
     el.welcomePanel.style.display = 'none';
     el.progressPanel.style.display = 'flex';
@@ -291,6 +293,17 @@ historyVm.addEventListener('jobDetailsLoaded', (e) => {
     updateStatus(job.status, job.status === 'completed' ? 'Concluído' : job.status);
 });
 
+// ── Trocar de skill ─────────────────────────────────────────────────────────
+const skillName = (skill) => (skill.match(/^name:.*/m) ?? skill.match(/\S.*/))?.[0].trim();
+
+// O pedido de melhoria era para a skill anterior. O que foi digitado depois dela fica.
+el.originalSkillInput.addEventListener('input', () => {
+    const anotherSkill = skillName(el.originalSkillInput.value) !== skillName(stateOriginalSkill);
+    if (anotherSkill && el.improveInput.value.trim() === stateImprovement.trim()) {
+        el.improveInput.value = '';
+    }
+});
+
 // ── Iniciar Otimização ──────────────────────────────────────────────────────
 el.btnStartOpt.addEventListener('click', async () => {
     if (el.btnStartOpt.disabled) return;
@@ -306,10 +319,10 @@ el.btnStartOpt.addEventListener('click', async () => {
     setUIRunning(true);
     updateStatus('running', 'Iniciando...');
 
-    const improvement = el.improveInput.value.trim();
+    stateImprovement = el.improveInput.value.trim();
     const payload = {
         skillOriginal: skill,
-        regrasAdicionais: improvement ? [improvement] : null,
+        regrasAdicionais: stateImprovement ? [stateImprovement] : null,
         modelName: configVm.modelName || null,
         modelPrefix: configVm.modelPrefix || null,
         apiBase: configVm.apiBase || null,

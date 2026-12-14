@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("../views/ConsoleView.js", () => ({ ConsoleView: class {} })); // digita os logs aos poucos, até depois do teste
+
 const page = readFileSync("index.html", "utf-8");
 const $ = (id) => document.getElementById(id);
 
@@ -73,5 +75,42 @@ describe("iniciar a otimização", () => {
         expect($("mcts-dag-hits").textContent).toBe("1");
         expect($("mcts-node-count").textContent).toBe("2");
         expect($("mcts-best-score").textContent).toContain("100");
+    });
+
+    it("os detalhes da versão mostram a ideia e o resultado", async () => {
+        await start("");
+        const node = { id: "campea", parent_id: null, score: 0.25, visits: 1, instruction: "b" };
+        stream.named.node({
+            data: JSON.stringify({ ...node, critica: "Triagem (medicina)", feedback: "Prova final: venceu só 1 de 3." }),
+        });
+
+        $("tree-canvas").querySelector("[id*=campea]").click();
+
+        expect($("modal-node-critica").textContent).toBe("Triagem (medicina)\n\nProva final: venceu só 1 de 3.");
+    });
+
+    describe("ao trocar de skill", () => {
+        const write = (skill) => {
+            $("original-skill-input").value = skill;
+            $("original-skill-input").dispatchEvent(new Event("input"));
+        };
+
+        it("limpa o que o usuário quis melhorar na anterior", async () => {
+            await start("mais perguntas");
+            write("Entreviste o usuário sobre o plano.\nSeja breve.");
+            expect($("improve-input").value).toBe("mais perguntas");
+            write("---\nname: outra\n---\nRevise o código.");
+            expect($("improve-input").value).toBe("");
+        });
+
+        it("não apaga o que ele acabou de digitar", async () => {
+            $("improve-input").value = "antes da primeira skill";
+            write("Entreviste o usuário sobre o plano.");
+            expect($("improve-input").value).toBe("antes da primeira skill");
+            await start("mais perguntas");
+            $("improve-input").value = "para a próxima";
+            write("Revise o código.");
+            expect($("improve-input").value).toBe("para a próxima");
+        });
     });
 });

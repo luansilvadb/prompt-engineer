@@ -107,11 +107,6 @@ def _run_watch(skill_file: Path, skill_text: str) -> None:
             state["latest_log"] = msg
             if m := re.search(r"Rodada (\d+) \(", msg):
                 state["round"] = int(m.group(1))
-            if m := re.search(r"Recompensa obtida: ([\d.]+)", msg):
-                r = float(m.group(1))
-                state["last_reward"] = r
-                if r > state["best_reward"]:
-                    state["best_reward"] = r
             if "OTIMIZAÇÃO CONCLUÍDA" in msg:
                 state["status"] = "completed"
             elif "INTERROMPIDA" in msg:
@@ -120,6 +115,8 @@ def _run_watch(skill_file: Path, skill_text: str) -> None:
     def count_node(node: dict) -> None:
         with state["lock"]:
             state["nodes"].add(node["id"])
+            state["last_reward"] = node["score"]
+            state["best_reward"] = max(state["best_reward"], node["score"])
 
     def count_calls(cost: dict) -> None:
         with state["lock"]:

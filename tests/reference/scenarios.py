@@ -98,6 +98,7 @@ COMMANDS = [
     Case("check_sem_arquivo", say(BETTER), command=("check", "nada.md")),
     Case("check_sem_modelo", say(BETTER), command=CHECK, config={"MODEL_NAME": "", "API_KEY": ""}),
     Case("watch", say(WORSE, BETTER), command=("watch", SKILL_FILE), answers=("y",), play=run_watch()),
+    Case("watch_perde_na_prova_final", say(LUCKY), command=("watch", SKILL_FILE), play=run_watch()),
     Case("watch_interrompido", say(WORSE, BETTER), command=("watch", SKILL_FILE), play=run_watch(12)),
     Case("audit", say(BETTER), command=("audit", SKILL_FILE)),
     Case("audit_português", say(BETTER), skill=PORTUGUESE, command=("audit", SKILL_FILE)),

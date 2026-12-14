@@ -48,7 +48,8 @@ class Agent:
 
 
 @pytest.fixture
-def prove():
+def prove(monkeypatch):
+    monkeypatch.setattr("src.evaluators.practical_proof.RETRY_PAUSE_S", 0)
     with ThreadPoolExecutor(8) as pool:
         def _create(agent, time_left=lambda cap: cap, **kwargs):
             kwargs = {"call_timeout": 5, **kwargs}
@@ -309,6 +310,36 @@ def test_final_so_aprova_com_tres_de_tres_nas_duas_ordens(prove, final, reason):
 
     assert not verdict.approved
     assert reason in verdict.note.splitlines()[0]
+
+
+@pytest.mark.parametrize("method", ["executar", "comparar"])
+@pytest.mark.parametrize("hangs", [False, True])
+def test_final_repete_uma_vez_a_chamada_que_falha(prove, method, hangs):
+    agent, release = Agent(final=("new", "new", "new")), threading.Event()
+    works, attempts = getattr(agent, method), []
+
+    def fails_once(*args):
+        attempts.append(args)
+        if len(attempts) > 1:
+            return works(*args)
+        if hangs:
+            release.wait(10)
+        raise RuntimeError("caiu")
+
+    setattr(agent, method, fails_once)
+    verdict = prove(agent, time_left=lambda cap: min(cap, 0.5)).confirm(CANDIDATE)
+    release.set()
+
+    assert verdict.approved
+    assert len(attempts) == 7  # as 6 de sempre e a repetida
+    assert attempts.count(attempts[0]) == 2
+
+
+def test_final_nao_repete_derrota_nem_empate(prove):
+    agent = Agent(final=("new", "old", "tie"))
+
+    assert not prove(agent).confirm(CANDIDATE).approved
+    assert len(agent.ran) == len(agent.compared) == 6
 
 
 def test_final_com_respostas_iguais_nao_aprova(prove):

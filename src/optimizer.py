@@ -33,6 +33,8 @@ from src.experience_store import Experience, SqliteExperienceStore, hash_instruc
 from src.utils.fresh_answers import fresh_answers
 
 STALE_ROUNDS = 2  # rodadas seguidas sem campeã nova que encerram a busca
+FAILED_ROUNDS = 3  # rodadas seguidas com falha técnica que encerram a busca
+FAILED_ROUND_PAUSE_S = 30
 TRIES = 2  # da mesma chamada, depois de um erro, e da mesma ideia, depois de uma recusa
 RATE_LIMIT_PAUSE_S = 15
 TOKENS_PER_CALL = 2000  # estimativa conservadora
@@ -124,7 +126,6 @@ class Optimizer:
             critica="Rascunho Inicial",
             feedback="Skill original: ponto de comparação. A versão nova precisa responder melhor que ela.",
         )
-        self._log(f"    [Original] Recompensa obtida: {NEUTRAL_SCORE:.2f} (ponto de comparação)")
         self._notify(original)
         try:
             self._log(f"[*] Criando os {REQUESTS} pedidos da prova final, que ninguém vê até o fim...")
@@ -143,24 +144,35 @@ class Optimizer:
     # ── Rodadas ───────────────────────────────────────────────────────────────
 
     def _evolve(self, champion: Version) -> Version:
-        """Roda até o tempo acabar ou até 2 rodadas seguidas sem campeã nova. Devolve a última campeã."""
-        stale = 0
-        while self._round < self.config.max_iterations and stale < STALE_ROUNDS and not self._time_is_up():
+        """Roda até o tempo acabar ou até 2 rodadas seguidas sem campeã nova. Devolve a última campeã.
+
+        A rodada que falha não diz nada sobre a campeã: não conta como sem avanço e tem limite próprio."""
+        stale = failed = 0
+        while self._round < self.config.max_iterations and not self._time_is_up():
             self._round += 1
             minutes = int((time.perf_counter() - self._started) / 60)
             self._log(f"\n--- Rodada {self._round} ({minutes} de {self.config.total_timeout_s / 60:g} min) ---")
-            winner = None
             try:
                 winner = self._run_round(champion)
             except Exception as e:
-                self._error(f"[!] A rodada {self._round} falhou: {str(e) or type(e).__name__}")
+                failed += 1
+                if not self._emitter.is_cancelled():
+                    self._error(f"[!] A rodada {self._round} falhou: {str(e) or type(e).__name__}")
+            else:
+                failed = 0
+                champion, stale = (winner, 0) if winner else (champion, stale + 1)
             self._emit_cost_event()
             if self._emitter.is_cancelled():
                 self._log("\n[!] OTIMIZAÇÃO INTERROMPIDA PELO USUÁRIO.")
-                return champion
-            champion, stale = (winner, 0) if winner else (champion, stale + 1)
-        if stale == STALE_ROUNDS:
-            self._log(f"[*] {STALE_ROUNDS} rodadas seguidas sem avanço. A busca terminou.")
+                break
+            if stale == STALE_ROUNDS:
+                self._log(f"[*] {STALE_ROUNDS} rodadas seguidas sem avanço. A busca terminou.")
+                break
+            if failed == FAILED_ROUNDS:
+                self._error(f"[!] {FAILED_ROUNDS} rodadas seguidas falharam. A busca terminou.")
+                break
+            if failed:
+                time.sleep(self._remaining_time(FAILED_ROUND_PAUSE_S))
         return champion
 
     def _run_round(self, champion: Version) -> Version | None:
@@ -191,6 +203,8 @@ class Optimizer:
         with ThreadPoolExecutor(max_workers=len(ideas)) as pool:
             futures = [self._submit(pool, self._challenge, champion, idea, answers) for idea in ideas]
             results = [result for future in futures if (result := future.result())]
+        if all(verdict.undecided for _, verdict in results):
+            raise ValueError("nenhuma ideia pôde ser testada até o fim.")
 
         self._tried += [f"{challenger.idea}\n  Resultado: {verdict.note}" for challenger, verdict in results]
         champion.visits += 1
@@ -231,7 +245,7 @@ class Optimizer:
         return challenger, verdict
 
     def _crown(self, winner: Version) -> None:
-        self._log(f"[+] Nova campeã: {winner.title}. Recompensa obtida: {winner.score:.2f}")
+        self._log(f"[+] Nova campeã: {winner.title}.")
         experience = Experience(
             skill_hash=hash_instruction(self.skill_original),
             mutation_strategy=winner.title,
@@ -282,7 +296,6 @@ class Optimizer:
         champion.feedback = f"{champion.feedback}\nProva final: {verdict.note}"
         self._notify(champion, delivered=verdict.approved)
         if verdict.approved:
-            self._log("    [Prova Final] Recompensa obtida: 1.00")
             return champion, f"[+] Nova versão aprovada: {verdict.note.splitlines()[0]}"
         if self._emitter.is_cancelled():
             return original, self._original_kept(self._proof.why_none_won(cancelled=True))
