@@ -451,6 +451,8 @@ def install(home):
     _patch_network()
     builtins.input = _answer_prompt
     sys.stdout, sys.stderr = Screen("tela"), Screen("erro")
+    # O aviso normal traz o número da thread e as pastas do computador, que mudam de uma gravação para outra.
+    threading.excepthook = lambda error: print(f"{error.exc_type.__name__}: {error.exc_value}", file=sys.stderr)
     os.chdir(home)
     sys.path.insert(0, str(ROOT))
 

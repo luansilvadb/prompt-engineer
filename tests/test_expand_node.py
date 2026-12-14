@@ -2,8 +2,6 @@
 
 from unittest.mock import MagicMock
 
-import pytest
-
 from src.domain.mcts import MCTSNode
 from tests.conftest import FakeProof
 
@@ -83,10 +81,8 @@ def test_rejected_version_does_not_become_a_node(mock_optimizer_factory, monkeyp
     assert opt._expansion_failure['compressao_formalizacao'] == 1
 
 
-@pytest.mark.parametrize("reason", ["depth", "sufficient"])
-def test_blocked_node_is_not_expanded(mock_optimizer_factory, reason):
+def test_node_at_max_depth_is_not_expanded(mock_optimizer_factory):
     opt = mock_optimizer_factory(skill_original=ORIGINAL)
-    leaf = MCTSNode(ORIGINAL, depth=opt.config.max_depth if reason == "depth" else 0)
-    leaf.is_sufficient = reason == "sufficient"
+    leaf = MCTSNode(ORIGINAL, depth=opt.config.max_depth)
     assert opt._expand_node(leaf) is leaf
     opt.agent.assert_not_called()

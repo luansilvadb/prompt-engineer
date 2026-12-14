@@ -1,16 +1,7 @@
 from unittest.mock import MagicMock, patch
 
-from src.domain.mcts import MCTSNode
 from src.teleprompter import _run_teleprompt
 
-
-def test_early_termination_on_target_reward(mock_optimizer_factory):
-    optimizer = mock_optimizer_factory(skill_original="Instrução teste")
-    optimizer.best_reward_so_far = 0.98  # Excede limiar 0.95
-    optimizer._run_mcts_iteration = MagicMock(return_value=(False, 0.5))
-
-    should_break, zeros, errors = optimizer._run_single_iteration(MCTSNode("Instrução teste"), 0, 0, 0)
-    assert should_break is True
 
 def test_teleprompt_optimizer_type_fallback(tmp_path):
     trainset = [MagicMock()]

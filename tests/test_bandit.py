@@ -256,7 +256,7 @@ def test_get_stats_mean_delta_zero_for_unpulled_arm():
 
 def test_select_syncs_new_registry_keys_before_choosing():
     # Estratégia descoberta em runtime deve entrar no bandit durante select().
-    bandit = MutationBandit()
+    bandit = MutationBandit(composition_probability=0)  # sem sortear uma composição
     # Avança Round-Robin primeiro
     rr_len = len(bandit._known_strategies) if bandit._known_strategies else len(
         [k for k in bandit._counts.keys() if k != '__DISCOVER__']

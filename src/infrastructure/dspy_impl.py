@@ -12,6 +12,11 @@ from src.signatures import SCORE_WEIGHTS, AvaliacaoModoB
 from src.utils.fresh_answers import wants_fresh_answer
 
 DEFAULT_RULES = "Preservar todas as regras comportamentais anteriores."
+# Vai depois da skill, com o mesmo texto para a original e para a nova.
+NO_TOOLS_NOTICE = (
+    "No tools are available in this conversation: you cannot read files, run commands, browse or call functions. "
+    "Do not write tool calls. Always reply to the user in text."
+)
 
 
 class StrategyDiscovererSignature(dspy.Signature):
@@ -190,9 +195,11 @@ class DSPyProvaPratica(IProvaPratica):
         return list(self._gerador(skill=skill, quantidade=quantidade).pedidos or [])
 
     def executar(self, skill: str, pedido: str) -> str:
-        """Usa a skill como o agente a usaria: instrução do sistema, com o pedido do usuário logo depois."""
+        """Usa a skill como o agente a usaria: instrução do sistema, com o pedido do usuário logo depois.
+
+        Na prova não há ferramentas. Sem o aviso, o modelo às vezes responde só com uma chamada de ferramenta."""
         resposta = dspy.settings.lm(messages=[
-            {"role": "system", "content": skill},
+            {"role": "system", "content": f"{skill}\n\n{NO_TOOLS_NOTICE}"},
             {"role": "user", "content": pedido},
         ])[0]
         # Modelos que mostram o raciocínio devolvem um dicionário, com a resposta em "text".

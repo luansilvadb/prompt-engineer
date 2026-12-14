@@ -242,7 +242,7 @@ APP = [
     Case("raiz_com_mediana", say(WORSE, BETTER), config=SERIAL | {"MCTS_ROOT_MEDIAN_SAMPLES": 3}),
     Case("ucb1", _growing, config=LONG | {"MCTS_SELECTION_POLICY": "ucb1"}),
     Case("ucb1_tuned", _growing, config=LONG | {"MCTS_SELECTION_POLICY": "ucb1_tuned"}),
-    Case("para_cedo", say(BETTER), config=LONG | {"MCTS_EARLY_TERMINATION_THRESHOLD": 0.5}),
+    Case("segue_depois_do_3_de_3", say(BETTER, WORSE), config=LONG | SERIAL),
     Case("árvore_funda", _growing, config=LONG),
     Case("árvore_rasa", _growing, config=LONG | {"MCTS_MAX_DEPTH": 1}),
     Case("busca_longa", _growing, config=SERIAL | {"MCTS_MAX_ITERATIONS": 45, "MCTS_TOTAL_TIMEOUT_S": 99999}),
@@ -481,7 +481,7 @@ LATER_APP = [
     Case(
         "caminhos_que_se_juntam",
         _meeting,
-        config=WIDE | {"MCTS_PROGRESSIVE_C": 1, "MCTS_MAX_ITERATIONS": 20, "MCTS_EARLY_TERMINATION_THRESHOLD": 1.5},
+        config=WIDE | {"MCTS_PROGRESSIVE_C": 1, "MCTS_MAX_ITERATIONS": 20},
     ),
     Case("interrompida_antes_da_busca", _approving(1, stop_at=("pedidos", 1)), config=SERIAL),
     Case(

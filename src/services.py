@@ -86,7 +86,7 @@ class OptimizationService:
                 job.status = "error"
                 save_job_state(job_id, job)
                 logger.error(
-                    "Job {} falhou | duração={:.1f}s | model={} | erro={}",
+                    "Job %s falhou | duração=%.1fs | model=%s | erro=%s",
                     job_id, time.time() - start, job.model_name, e,
                 )
 
@@ -99,10 +99,10 @@ class OptimizationService:
                 job.result = best
                 save_job_state(job_id, job)
                 emitter.emit_log(f"\n[+] Resultado parcial preservado em '{output_file}'")
-            logger.info("Job {} cancelado após {:.1f}s | model={}", job_id, elapsed, job.model_name)
+            logger.info("Job %s cancelado após %.1fs | model=%s", job_id, elapsed, job.model_name)
             return
         if job.is_deleted:
-            logger.info("Job {} descartado (marcado como deletado) após {:.1f}s", job_id, elapsed)
+            logger.info("Job %s descartado (marcado como deletado) após %.1fs", job_id, elapsed)
             return
 
         output_file = save_optimized_skill(best)
@@ -114,6 +114,6 @@ class OptimizationService:
         else:
             emitter.emit_log(f"\n[*] A skill original foi mantida. Cópia no histórico: '{output_file}'")
         logger.info(
-            "Job {} concluído com sucesso | duração={:.1f}s | model={} | nodes={} | result_file={}",
+            "Job %s concluído com sucesso | duração=%.1fs | model=%s | nodes=%s | result_file=%s",
             job_id, elapsed, job.model_name, len(job.mcts_nodes), output_file,
         )

@@ -21,6 +21,7 @@ from src.domain.config import load_mcts_config
 from src.domain.mcts import MCTSNode
 from src.experience_store import Experience, SqliteExperienceStore, hash_instruction
 from src.infrastructure.dspy_impl import (
+    NO_TOOLS_NOTICE,
     DSPyProvaPratica,
     NormalizingLM,
     cognitive_agent,
@@ -206,6 +207,48 @@ def test_so_a_finalista_vai_a_prova_final_e_se_perder_fica_a_original(optimize, 
     assert sorted(shown.values())[-2:] == [pytest.approx(0.25), 0.5]  # a maior nota é a da original
 
 
+def test_a_original_e_a_nova_recebem_o_mesmo_aviso_de_que_nao_ha_ferramentas(optimize):
+    """Em todas as execuções, as 6 da triagem e as 6 da prova final, o aviso vem logo depois da skill."""
+    lm = FakeLM(BETTER)
+
+    optimize(lm, num_threads=1, max_iterations=1)
+
+    assert "No tools are available" in NO_TOOLS_NOTICE
+    assert "Always reply to the user in text" in NO_TOOLS_NOTICE
+    runs = [prompt.partition(NO_TOOLS_NOTICE) for prompt in lm.seen["run"]]
+    assert sorted((skill.strip(), notice, request.strip()) for skill, notice, request in runs) == sorted(
+        (skill.strip(), NO_TOOLS_NOTICE, f"Grill me about plan {i}.") for skill in (ORIGINAL, BETTER) for i in range(6)
+    )
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+def test_3_de_3_na_triagem_nao_encerra_a_busca(optimize, threads):
+    """Nem com 3 de 3 logo na primeira versão, nem com as falhas seguidas que vêm depois."""
+    job, logs = optimize(FakeLM(LUCKY, WORSE), num_threads=threads)
+
+    assert "Triagem: respondeu melhor que a original em 3 de 3" in logs
+    assert sorted(map(int, re.findall(r"Iteração MCTS (\d+)/10", logs))) == list(range(1, 11))
+    assert logs.count("[Prova Final]") == 1
+
+
+def test_depois_de_um_3_de_3_outra_versao_pode_ser_a_finalista(optimize):
+    """A segunda versão também faz 3 de 3 e é mais curta: só ela vai à prova final."""
+    lm = FakeLM(f"{BETTER}\nNote: keep going.\n", BETTER)
+
+    job, _ = optimize(lm, num_threads=1)
+
+    assert job.result.strip() == BETTER.strip()
+    assert len(final_runs(lm)) == 6
+    assert not any("Note: keep going." in prompt for prompt in final_runs(lm))
+
+
+def test_a_versao_com_3_de_3_tambem_e_reescrita(optimize):
+    job, logs = optimize(FakeLM(*(f"{BETTER}\nNote {i}: keep going.\n" for i in range(40))), num_threads=1)
+
+    assert logs.count("Triagem: respondeu melhor que a original em 3 de 3") == 10
+    assert max(node["depth"] for node in job.mcts_nodes) > 1
+
+
 class Blind(FakeLM):
     """Versões sem efeito nenhum, respostas que só mudam por ruído e um juiz que não lê nada."""
 
@@ -267,7 +310,7 @@ def test_ordem_de_idioma_chega_ao_reescritor_e_critica_antiga_nao_chega_ao_juiz(
 def test_recusa_da_prova_orienta_a_proxima_tentativa(optimize):
     lm = FakeLM(WORSE, BETTER)
 
-    optimize(lm, num_threads=1)
+    optimize(lm, num_threads=1, max_iterations=1)
 
     assert "A última versão não passou na prova prática" in lm.seen["rewrite"][-1]
     assert "Uma pergunta por vez." in lm.seen["rewrite"][-1]
@@ -315,6 +358,18 @@ def test_fim_do_tempo_de_busca_ainda_deixa_fazer_a_prova_final(optimize, monkeyp
     assert max(scores(job).values()) == 1.0
     assert "Tempo restante insuficiente" in logs  # a busca parou por tempo, não por falta de ideias
     assert clock.started[-13] < 480  # e antes da reserva: as 12 últimas chamadas são da prova final
+    assert clock.now - 1000.0 <= 600
+
+
+def test_com_3_de_3_o_limite_de_tempo_ainda_encerra_a_busca(optimize, monkeypatch):
+    clock = Clock(monkeypatch, seconds=11)
+    versions = (f"{BETTER}\nNote {i}: keep going.\n" for i in range(99))
+
+    job, logs = optimize(FakeLM(*versions, on_call=clock.spend), num_threads=1, max_iterations=50)
+
+    assert "Tempo restante insuficiente" in logs
+    assert "Iteração MCTS 50/50" not in logs
+    assert "[+] Nova versão aprovada: " in logs
     assert clock.now - 1000.0 <= 600
 
 

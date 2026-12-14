@@ -265,7 +265,7 @@ class Optimizer:
     def selection(self, node: MCTSNode) -> MCTSNode:
         """Desce até um nó em que ainda cabe um filho."""
         while node.children and not self._has_room(node) and node.depth < self.config.max_depth:
-            if self._emitter.is_cancelled() or node.is_sufficient:
+            if self._emitter.is_cancelled():
                 break
             strategy_means = {key: stats.mean_delta for key, stats in self.mutation_bandit.get_stats().items()}
             node = self._selection_policy.select(node, self.config, bandit_stats=strategy_means)
@@ -575,9 +575,6 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
         if leaf.depth >= self.config.max_depth:
             self._log(f"    [Max Depth] Nó atingiu profundidade máxima ({self.config.max_depth}). Bloqueando expansão.")
             return leaf
-        if leaf.is_sufficient:
-            self._log("    [Sufficiency] Nó já é suficiente. Bloqueando expansão.")
-            return leaf
 
         lessons = self._get_lessons_context(leaf.feedback)
         critica = leaf.feedback
@@ -738,7 +735,6 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
         Não olha o relógio: o que já foi provado vale mesmo que o tempo tenha acabado."""
         score = child.raw_reward = child.gate_ab_score
         child.feedback = self._proof.judge(child.instruction).note
-        child.is_sufficient = score >= self.config.sufficiency_threshold
         with self.lock:
             self._proven.append(child)
             if score > self.best_reward_so_far:
@@ -790,7 +786,10 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
         )
 
     def _run_single_iteration(self, root: MCTSNode, i: int, zeros: int, errors: int) -> tuple[bool, int, int]:
-        """Devolve (parar a busca, recompensas zero seguidas, erros seguidos)."""
+        """Devolve (parar a busca, recompensas zero seguidas, erros seguidos).
+
+        Nenhuma nota da triagem encerra a busca, nem 3 de 3: a versão pode perder na prova final, e as
+        iterações seguintes ainda podem achar uma melhor. Por isso, o platô só vale enquanto nada passou."""
         total = self.config.max_iterations
         if self._abort_flag:
             return True, zeros, errors
@@ -829,23 +828,13 @@ ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
 
         if self._iteration_circuit_broken:
             return False, zeros, errors
-        if stop or self._reached_target(reward):
+        if stop:
             return True, zeros, errors
         zeros = zeros + 1 if reward == 0.0 else 0
-        if zeros >= 5:
+        plateau = zeros >= 5 and not self._proven
+        if plateau:
             self._error("\n[!] ALERTA: 5 iterações consecutivas com recompensa 0.0. Abortando por plateau.")
-        return zeros >= 5, zeros, 0
-
-    def _reached_target(self, reward: float) -> bool:
-        target = self.config.mcts_early_termination_threshold
-        if reward >= target:
-            why = f"Recompensa {reward:.3f} >= {target:.3f}"
-        elif self.best_reward_so_far >= target:
-            why = f"Melhor recompensa acumulada ({self.best_reward_so_far:.3f}) alcançou o limiar ({target:.3f})"
-        else:
-            return False
-        self._log(f"\n[!] EARLY TERMINATION: {why}. Abortando busca.")
-        return True
+        return plateau, zeros, 0
 
     def _run_threaded_search(self, root: MCTSNode) -> None:
         """Roda as iterações em lotes de ``num_threads``."""

@@ -35,6 +35,8 @@ PASSING = re.compile(
     r"|(?<=input_keys=)\{[^}]*\}"  # ordem de um conjunto
     r"|(?:WinError|Errno) \d+\][^:]*(?=:)"  # erro do sistema, no idioma dele
 )
+# A barra de progresso cobre com espaços o texto anterior, quando ele era mais longo: depende da velocidade.
+PADDING = re.compile(r"(?<=/s\]) +")
 _ID = re.compile(r"([0-9a-f]{4})c0de(-c0de-4c0d-8c0d-c0dec0dec0de|c0de4c0d8c0dc0dec0dec0de)?")
 
 
@@ -52,7 +54,7 @@ class Packer:
 
     def clean(self, text):
         text = text.replace(self._home, "<pasta>").replace(self._home.replace("\\", "\\\\"), "<pasta>")
-        return _ID.sub(self._number, PASSING.sub("<passageiro>", text))
+        return _ID.sub(self._number, PASSING.sub("<passageiro>", PADDING.sub("", text)))
 
     def _number(self, found):
         number = self._ids.setdefault(found[1], len(self._ids) + 1)
