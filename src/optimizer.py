@@ -17,6 +17,7 @@ import time
 import uuid
 import threading
 import concurrent.futures
+import contextvars
 import statistics
 from contextlib import nullcontext
 from typing import Tuple
@@ -24,6 +25,7 @@ from typing import Tuple
 from src.domain.agent_interfaces import (
     IAvaliadorModoB,
     IMutadorCognitivoAgent,
+    IProvaPratica,
     ISelfReflectiveAgent,
     IStrategyDiscoverer,
 )
@@ -43,6 +45,8 @@ from src.evaluators import (
     compute_lexical_density,
     evaluate_heuristics,
 )
+from src.evaluators.practical_proof import MAX_SIZE_RATIO, NEUTRAL_SCORE, REQUESTS, PracticalProof
+from src.evaluators.preservation_lexicon import languages
 from src.utils.fresh_answers import fresh_answers
 from src.mutation_strategies.api import get_strategy_description
 
@@ -70,6 +74,12 @@ def _check_semantic_critical(instruction: str, parent_instruction: str) -> bool:
 
 
 class Optimizer:
+    regras_adicionais: str = ""
+    _proof: PracticalProof | None = None
+    _proof_call_count: int = 0  # chamadas da prova prática na iteração; fora do teto de chamadas por iteração
+    _total_deadline: float = 0.0  # fim da busca e, depois dela, da prova final; 0 = optimize() ainda não começou
+    _delivered: MCTSNode | None = None  # a versão aprovada na prova final
+
     def __init__(
         self,
         skill_original: str,
@@ -83,7 +93,9 @@ class Optimizer:
         bandit: IMutationBandit,
         strategy_registry: IStrategyRegistry,
         regras_adicionais: str = "",
+        prova_pratica: IProvaPratica | None = None,
     ) -> None:
+        """Com ``prova_pratica``, só ela aprova candidatas. Sem, vale a leitura dos textos pelo juiz."""
         self.skill_original = skill_original
         self.config = config
         self.strategy_discoverer = strategy_discoverer
@@ -111,7 +123,19 @@ class Optimizer:
         self._simulation_cache: dict[str, Tuple[float, str]] = {}  # MCTS Expert: cache de simulação deduplicada
         self.transposition_table = TranspositionTable()  # MCTS Expert: Tabela de Transposição para fusão de nós DAG
         self.lock = threading.Lock()
-        self._llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=8)  # pool reutilizável para timeouts LLM
+        # Pool reutilizável para timeouts LLM: cada iteração usa até 3 vagas na triagem e 1 na geração.
+        self._llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=max(8, 4 * config.num_threads))
+        self._proven: list[MCTSNode] = []  # aprovados na triagem
+        if prova_pratica is not None:
+            self._proof = PracticalProof(
+                prova_pratica,
+                skill_original,
+                submit=lambda fn, *args: self._submit(self._llm_executor, fn, *args),
+                time_left=lambda cap: 0.0 if emitter.is_cancelled() else self._remaining_time(cap),
+                call_timeout=config.llm_timeout,
+                extra_rules=regras_adicionais,
+                on_call=self._count_proof_call,
+            )
 
         self._expansion_success: dict[str, int] = {}  # contagem de sucesso por estratégia
         self._expansion_failure: dict[str, int] = {}  # contagem de falha por estratégia
@@ -171,13 +195,26 @@ class Optimizer:
             self._total_llm_calls += n  # BUG-2 fix: acumulador cumulativo nunca é zerado
             self._llm_latency_ms += latency_ms
 
+    def _count_proof_call(self, failed: bool) -> None:
+        with self.lock:
+            self._proof_call_count += 1
+            self._total_llm_calls += 1
+            self._technical_error_count += failed
+
+    @staticmethod
+    def _submit(executor: concurrent.futures.Executor, fn, *args, **kwargs) -> concurrent.futures.Future:
+        """Agenda ``fn`` com o contexto de quem chama. Sem ele, a thread do pool usaria o modelo global do
+        DSPy (o do primeiro job) em vez do modelo deste job."""
+        return executor.submit(contextvars.copy_context().run, fn, *args, **kwargs)
+
     def _emit_cost_event(self, iteration: int) -> None:
         """Emite evento de custo apos cada iteracao MCTS."""
         from src.domain.events import CostEventPayload
         with self.lock:
-            calls = self._llm_call_count
+            calls = self._llm_call_count + self._proof_call_count
             latency = self._llm_latency_ms
             self._llm_call_count = 0  # reset apenas o contador da iteração atual
+            self._proof_call_count = 0
             self._llm_latency_ms = 0.0
             total_expansions = sum(self._expansion_success.values()) + sum(self._expansion_failure.values())
         if total_expansions > 0:
@@ -220,6 +257,11 @@ class Optimizer:
         if self._emitter.is_cancelled():
             return 0.0, 'Cancelado pelo usuário.'
         try:
+            if self._proof is not None and instruction.strip() == self.skill_original.strip():
+                # Comparada consigo mesma, a original empata. O juiz já puniu esse empate com a nota mínima.
+                self._emitter.emit_log(f"    [Original] Recompensa obtida: {NEUTRAL_SCORE:.2f} (ponto de comparação)")
+                return NEUTRAL_SCORE, 'Skill original: ponto de comparação. A versão nova precisa responder melhor que ela.'
+
             # 1. Early Cut-Off Heurístico (MCTS Expert / Heavy Playout Shortcut)
             if not instruction or len(instruction.strip()) < 20:
                 self._emitter.emit_log("    [Early Cut-Off Heurístico] Instrução curta ou vazia (< 20 chars). Abortando avaliação LLM.")
@@ -302,6 +344,20 @@ class Optimizer:
 
         return False
 
+    def _score(self, node: MCTSNode) -> float:
+        """Nota dada ao reescritor. Com a prova prática, é a fração de pedidos vencidos na triagem."""
+        if self._proof is None:
+            return float(node.q_value / max(1, node.visits))
+        return node.gate_ab_score if node.parent else NEUTRAL_SCORE
+
+    def _screen_score(self, node: MCTSNode) -> float:
+        """Nota na tela. Com a prova prática, só a versão aprovada na prova final passa da original.
+
+        A triagem é metade da prova: 3 de 3 nela vale metade da nota da original."""
+        if self._proof is None or node.parent is None:
+            return self._score(node)
+        return 1.0 if node is self._delivered else self._score(node) * NEUTRAL_SCORE / 2
+
     def notify_node(self, node: MCTSNode):
         try:
             payload = NodeEventPayload(
@@ -312,7 +368,7 @@ class Optimizer:
                 critica=node.critica,
                 q_value=node.q_value,
                 visits=node.visits,
-                score=float(node.q_value / max(1, node.visits)),
+                score=self._screen_score(node),
                 mutation_strategy=node.mutation_strategy,
                 depth=node.depth,
                 job_id=self.job_id,
@@ -421,7 +477,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                 with self.lock:
                     fallback_keys = [k for k in self._strategy_registry.get_all_keys() if k != '__DISCOVER__']
                 return fallback_keys[0] if fallback_keys else 'mutador_cognitivo'
-            future = self._llm_executor.submit(
+            future = self._submit(
+                self._llm_executor,
                 self.strategy_discoverer,
                 skill_atual=leaf.instruction,
                 feedbacks_recentes=enriched_feedback,
@@ -472,7 +529,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         except Exception as e:
             if "RateLimit" in str(e) or "429" in str(e):
                 self._emitter.emit_error('[!] Rate limit atingido na descoberta. Pausando 15s...')
-                time.sleep(15)
+                time.sleep(self._remaining_time(15))
             else:
                 self._emitter.emit_error(f'[!] Falha ao inventar estratégia: {e}. Usando fallback.')
             with self.lock:
@@ -499,6 +556,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         except Exception as e:
             self._emitter.emit_error(f'[!] raciocinio_estruturado invalido: {e}')
         try:
+            if languages(self.skill_original, predicao.nova_instrucao)[0] != 'pt':
+                return  # as seções injetadas são em português e misturariam os idiomas
             output = MutadorCognitivoOutput(nova_instrucao=predicao.nova_instrucao)
             if output.auto_fix:
                 self._emitter.emit_log('    [Auto-Reparo] Seções cognitivas ausentes foram injetadas automaticamente.')
@@ -513,6 +572,16 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         nova_critica = f'{critica}\nInstrução idêntica ou nula. Teste uma mudança radical.'
         return '', nova_critica, False
 
+    def _with_standing_orders(self, strategy_prompt: str) -> str:
+        """Ordens que valem para qualquer estratégia, inclusive as descobertas e cada etapa das compostas."""
+        return f"""{strategy_prompt}
+
+ORDENS OBRIGATÓRIAS (valem mais que a estratégia acima):
+- Escreva a nova_instrucao inteira, inclusive os títulos, no mesmo idioma da instrucao_anterior. Não traduza nada: o idioma destas orientações não importa.
+- MANDATORY: write the whole nova_instrucao, headings included, in the same language as instrucao_anterior. Never translate it.
+- Mantenha todas as regras da instrucao_anterior, sem afrouxar nem contradizer nenhuma.
+- Não passe de {MAX_SIZE_RATIO * len(self.skill_original.strip())} caracteres."""
+
     def _try_generate_mutation(
         self,
         leaf: MCTSNode,
@@ -525,6 +594,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         timeout_override: int = None,
     ) -> Tuple[str, str, bool]:
         instrucao = current_instruction if current_instruction is not None else leaf.instruction
+        strategy_prompt = self._with_standing_orders(strategy_prompt)
         effective_timeout = timeout_override if timeout_override is not None else self.config.llm_timeout
         for local_attempt in range(3):
             try:
@@ -537,7 +607,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                     return '', critica, False
                 t0 = time.perf_counter()
                 if strategy == 'mutador_cognitivo':
-                    future = self._llm_executor.submit(
+                    future = self._submit(
+                        self._llm_executor,
                         self.agent_cognitivo,
                         instrucao_anterior=instrucao,
                         nota_anterior=nota,
@@ -547,7 +618,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                     predicao = future.result(timeout=timeout_s)
                     self._validate_cognitive_output(predicao)
                 else:
-                    future = self._llm_executor.submit(
+                    future = self._submit(
+                        self._llm_executor,
                         self.agent,
                         instrucao_anterior=instrucao,
                         nota_anterior=nota,
@@ -559,7 +631,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                 self._count_llm_call(latency_ms=latency)  # 1 chamada LLM (agent ou agent_cognitivo)
                 candidata = predicao.nova_instrucao
                 if candidata and candidata.strip() and candidata.strip() != instrucao.strip():
-                    if self._should_prune(candidata, instrucao, strategy):
+                    if self._proof is None and self._should_prune(candidata, instrucao, strategy):
                         self._emitter.emit_log('    [!] Candidata podada pelo value estimator / poda dinâmica. Tentando novamente...')
                         nova_critica = f'{critica}\nA última tentativa gerou uma skill de baixa qualidade estimada. Mude radicalmente a abordagem.'
                         return '', nova_critica, False
@@ -584,7 +656,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
             except Exception as e:
                 if "RateLimit" in str(e) or "429" in str(e):
                     self._emitter.emit_error(f'    [!] Rate Limit atingido. Pausando 15s antes de retentar... ({local_attempt + 1}/3)')
-                    time.sleep(15)
+                    time.sleep(self._remaining_time(15))
                     continue
                 self._emitter.emit_error(f'    [!] Erro técnico na geração: {str(e)}')
                 nova_critica = f'{critica}\nErro técnico ({e}). Tente uma reescrita mais simples.'
@@ -670,6 +742,12 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         self.notify_node(child)
         return child
 
+    def _with_refusal(self, critica: str, candidate: str) -> str:
+        """Junta à crítica por que a prova prática recusou a candidata, para a próxima tentativa corrigir."""
+        if self._proof is None:
+            return critica
+        return f'{critica}\nA última versão não passou na prova prática. {self._proof.judge(candidate).note}'
+
     def _preserves_rules(self, gate: str, candidate: str, reference: str) -> bool:
         """Checagem em código (sem LLM): a candidata mantém regras, formato e comandos da referência."""
         result = check_preservation(reference, candidate)
@@ -683,7 +761,16 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         Returns (approved, score_original, score_mutada).
         Aprova apenas se score_mutada > score_original + ab_margin_min e a mutada preserva as
         exigências da skill original. Sem casos, decide só pela checagem de preservação.
+
+        Com a prova prática, ela decide sozinha e os casos não entram.
         """
+        if self._proof is not None:
+            verdict = self._proof.judge(instruction_mutada)
+            self._emitter.emit_log(
+                f'    [Prova Prática] {"PASSOU" if verdict.approved else "RECUSADA"}. {verdict.note}'
+            )
+            return verdict.approved, NEUTRAL_SCORE, verdict.score
+
         if not self._preserves_rules('Gate A/B', instruction_mutada, self.skill_original):
             return False, 0.0, 0.0
 
@@ -700,14 +787,14 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         
         for case in test_cases:
             skill_original_case = case.parent_instruction or case.instruction
-            regras = case.feedback[:200] if case.feedback else ''
-            
+
+            # O feedback do caso é a crítica a uma candidata passada: não vale como regra para esta.
             try:
                 reward_orig, _ = funcao_de_recompensa(
                     avaliador_modo_b=self.avaliador_modo_b,
                     skill_original=skill_original_case,
                     skill_otimizada=instruction_original,
-                    regras_adicionais=regras
+                    regras_adicionais=self.regras_adicionais
                 )
                 scores_original.append(reward_orig)
             except Exception:
@@ -718,7 +805,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                     avaliador_modo_b=self.avaliador_modo_b,
                     skill_original=skill_original_case,
                     skill_otimizada=instruction_mutada,
-                    regras_adicionais=regras
+                    regras_adicionais=self.regras_adicionais
                 )
                 scores_mutada.append(reward_mut)
             except Exception:
@@ -759,6 +846,11 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
 
         Returns (approved, mean_orig, mean_mut, avg_defeitos_orig, avg_defeitos_mut).
         """
+        if self._proof is not None:
+            # A candidata só chega aqui aprovada pela prova prática, que já decidiu.
+            verdict = self._proof.judge(instruction_mutada)
+            return verdict.approved, NEUTRAL_SCORE, verdict.score, 0.0, 0.0
+
         if not self._preserves_rules('Post-Eval', instruction_mutada, self.skill_original):
             return False, 0.0, 0.0, 0.0, 0.0
 
@@ -777,14 +869,14 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         
         for case in test_cases:
             skill_original_case = case.parent_instruction or case.instruction
-            regras = case.feedback[:200] if case.feedback else ''
-            
+
+            # O feedback do caso é a crítica a uma candidata passada: não vale como regra para esta.
             # Avalia instrução original contra este caso de teste
             try:
                 resultado_orig = self.avaliador_modo_b(
                     skill_original=skill_original_case,
                     skill_otimizada=instruction_original,
-                    regras_adicionais=regras
+                    regras_adicionais=self.regras_adicionais
                 )
                 if not resultado_orig.manteve_regras_criticas:
                     scores_original.append(0.0)
@@ -800,7 +892,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                 resultado_mut = self.avaliador_modo_b(
                     skill_original=skill_original_case,
                     skill_otimizada=instruction_mutada,
-                    regras_adicionais=regras
+                    regras_adicionais=self.regras_adicionais
                 )
                 if not resultado_mut.manteve_regras_criticas:
                     scores_mutada.append(0.0)
@@ -883,7 +975,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
             if self._emitter.is_cancelled():
                 break
 
-            nota = str(leaf.q_value / max(1, leaf.visits))
+            nota = str(self._score(leaf))
 
             # ── Abordagem gradativa: força composição progressiva ──
             if tentativa == 1 and prev_was_isolated_rejected:
@@ -1031,6 +1123,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                                 failed_strategies.add(strategy_key)
                                 self._expansion_failure[strategy_key] = self._expansion_failure.get(strategy_key, 0) + 1
                             self._emitter.emit_log(f'    [!] Gate A/B rejeitou composição {strategy_desc}. Tentando outra estratégia...')
+                            critica = self._with_refusal(critica, candidata_final)
                     else:
                         with self.lock:
                             leaf.tried_strategies.add(strategy_key)
@@ -1120,6 +1213,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                             failed_strategies.add(strategy_key)
                             self._expansion_failure[strategy_key] = self._expansion_failure.get(strategy_key, 0) + 1
                         self._emitter.emit_log(f'    [!] Gate A/B rejeitou mutação de {strategy_desc}. Tentando outra estratégia...')
+                        critica = self._with_refusal(critica, candidata)
                         # Track for gradative approach
                         if tentativa == 0 and not is_composite:
                             prev_was_isolated_rejected = True
@@ -1243,6 +1337,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
             remaining = self.config.iteration_timeout_s - (time.perf_counter() - self._iteration_start_time)
         else:
             remaining = self.config.iteration_timeout_s
+        if self._total_deadline > 0:
+            remaining = min(remaining, self._total_deadline - time.perf_counter())
         remaining = max(0.0, remaining)
         if timeout_cap is None:
             return remaining
@@ -1458,6 +1554,25 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         )
         return False, fallback_raw
 
+    def _commit_proven(self, child: MCTSNode) -> Tuple[bool, float]:
+        """Grava o filho aprovado na triagem com a nota dela, sem nova leitura do juiz.
+
+        Não olha o relógio: o que já foi provado vale mesmo que o tempo tenha acabado."""
+        score = child.gate_ab_score
+        child.raw_reward = child.last_reward = child.multiplied_reward = score
+        child.feedback = self._proof.judge(child.instruction).note
+        child.is_sufficient = score >= self.config.sufficiency_threshold
+        with self.lock:
+            self._proven.append(child)
+            if score > self.best_reward_so_far:
+                self._save_checkpoint(child, score)
+                self.best_reward_so_far = score
+        self._commit_iteration(child, score, child.feedback)
+        self._last_iter_mult = child.multiplied_reward
+        self._last_iter_shaped = child.shaped_reward
+        self._emitter.emit_log(f'    [Prova Prática] Candidata à prova final. Nota na triagem: {score:.2f}')
+        return False, score
+
     def _run_mcts_iteration(self, root: MCTSNode) -> Tuple[bool, float]:
         """RN-06: Verifica cancelamento em 3 checkpoints obrigatórios."""
         self._last_iter_strategy = 'N/A'
@@ -1487,6 +1602,9 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         finally:
             if leaf != child:
                 leaf.remove_virtual_loss()
+
+        if self._proof is not None and child != leaf:
+            return self._commit_proven(child)
 
         if self._check_iteration_abort():
             if child != leaf:
@@ -1527,7 +1645,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
             return True, 0.0
 
         simulation_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        future = simulation_executor.submit(self.simulation, child.instruction)
+        future = self._submit(simulation_executor, self.simulation, child.instruction)
         try:
             raw_reward, feedback = future.result(timeout=remaining)
         except concurrent.futures.TimeoutError:
@@ -1614,6 +1732,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
         t_start = time.perf_counter()
         self._iteration_start_time = t_start
         self._iteration_deadline = t_start + self.config.iteration_timeout_s
+        if self._total_deadline > 0:
+            self._iteration_deadline = min(self._iteration_deadline, self._total_deadline)
         self._iteration_circuit_broken = False
         self._emitter.emit_log(f'\n--- Iteração MCTS {i + 1}/{self.config.max_iterations} ---')
         strategy_used = 'N/A'
@@ -1816,6 +1936,59 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
 
         return best_node.instruction
 
+    def _prove_finalist(self, root: MCTSNode) -> str:
+        """Leva só a melhor da triagem (mais pedidos vencidos; no empate, a mais curta) à prova final.
+
+        Põe em ``_best_node`` quem vai ser entregue e devolve o veredito para o usuário. Se ela não passar, a
+        segunda colocada não é tentada: cada nova tentativa daria mais uma chance à sorte."""
+        self._best_node = root
+        if not self._proven or self._emitter.is_cancelled():
+            return self._original_kept(self._proof.why_none_won(
+                minutes=self.config.total_timeout_s / 60 if self._time_is_up() else None,
+                cancelled=self._emitter.is_cancelled(),
+            ))
+        finalist = max(self._proven, key=lambda n: (n.gate_ab_score, -len(n.instruction)))
+        self._emitter.emit_log(
+            f'\n[*] Prova final: a melhor versão nova e a original respondem a {REQUESTS} pedidos que ninguém viu...'
+        )
+        self._open_final_time()
+        verdict = self._proof.confirm(finalist.instruction)
+        self._emit_cost_event(self.config.max_iterations)
+        self._emitter.emit_log(
+            f'    [Prova Final] {"APROVADA" if verdict.approved else "RECUSADA"}: {verdict.note}'
+        )
+        finalist.feedback = f'{finalist.feedback}\nProva final: {verdict.note}'
+        if verdict.approved:
+            self._best_node = self._delivered = finalist
+            self._emitter.emit_log(f'    [Prova Final] Recompensa obtida: {self._screen_score(finalist):.2f}')
+        self.notify_node(finalist)
+        if verdict.approved:
+            return f'[+] Nova versão aprovada: {verdict.note.splitlines()[0]}'
+        if self._emitter.is_cancelled():
+            return self._original_kept(self._proof.why_none_won(cancelled=True))
+        return self._original_kept(verdict.note.splitlines()[0])
+
+    @staticmethod
+    def _original_kept(why: str) -> str:
+        return f'[*] A skill original foi mantida: {why}'
+
+    def _final_reserve(self) -> float:
+        """Segundos do teto total guardados para a prova final: uma rodada de respostas e uma de comparações."""
+        if self._proof is None:
+            return 0.0
+        return min(2 * self.config.llm_timeout, self.config.total_timeout_s / 4)
+
+    def _open_final_time(self) -> None:
+        """Libera o tempo guardado e um pool novo, para chamadas presas na busca não ocuparem as vagas da prova final."""
+        self._iteration_start_time = self._iteration_deadline = 0.0
+        self._total_deadline += self._final_reserve()
+        self._llm_executor.shutdown(wait=False, cancel_futures=True)
+        self._llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2 * REQUESTS)
+
+    def _time_is_up(self) -> bool:
+        """O que resta para a busca não dá para mais uma versão."""
+        return self._total_deadline - time.perf_counter() < self.config.min_time_for_gates_s + 60
+
     def _evaluate_root(self, root: MCTSNode, n_samples: int) -> None:
         if n_samples == 1:
             self._emitter.emit_log('[*] Avaliando a instrucao original (raiz)...')
@@ -1848,7 +2021,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=batch_size) as executor:
                 futures = {
-                    executor.submit(self._run_single_iteration, root, i, consecutive_zeros, consecutive_api_errors): i
+                    self._submit(executor, self._run_single_iteration, root, i, consecutive_zeros, consecutive_api_errors): i
                     for i in batch_iterations
                 }
 
@@ -1882,6 +2055,8 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
                             return
 
             iteration += batch_size
+            # O teto da iteração acaba com ela. Daqui em diante só o teto total conta.
+            self._iteration_start_time = self._iteration_deadline = 0.0
 
     def _log_final_stats(self) -> None:
         self.experience_store.save()
@@ -1980,6 +2155,7 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
 
     def optimize(self) -> str:
         cfg = self.config
+        self._total_deadline = time.perf_counter() + cfg.total_timeout_s - self._final_reserve()
         self._emitter.emit_log('\n[+] Inicializando o pipeline MCTS RL customizado com refinamentos...')
         self._emitter.emit_log(f'    Config: γ={cfg.gamma}, C_ucb={cfg.c_param}, α_pw={cfg.progressive_alpha}, threshold={cfg.value_threshold}')
 
@@ -1989,11 +2165,21 @@ IMPORTANTE: Gere uma estratégia de um eixo DIFERENTE dos que as estratégias co
             self._evaluate_root(root, cfg.root_median_samples)
 
             self._root = root
-            self._run_threaded_search(root)
+            can_search = True
+            if self._proof is not None:
+                self._emitter.emit_log(f'[*] Criando {2 * REQUESTS} pedidos de exemplo para comparar as versões na prática...')
+                can_search = self._proof.prepare()
+            if can_search:
+                self._run_threaded_search(root)
+            verdict = self._prove_finalist(root) if self._proof is not None else ''
             self._log_final_stats()
 
             self._emitter.emit_log('\n=======================================================\n                OTIMIZAÇÃO CONCLUÍDA                   \n=======================================================\n')
-            final_instruction = self._format_best_node(root)
+            if self._proof is not None:
+                self._emitter.emit_log(verdict)
+                final_instruction = self._best_node.instruction
+            else:
+                final_instruction = self._format_best_node(root)
             self._report_technical_errors()
             return final_instruction
         finally:

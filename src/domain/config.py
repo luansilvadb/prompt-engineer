@@ -50,6 +50,7 @@ class MCTSConfig:
     composite_timeout_s: int = 45
     prune_relative_margin: float = 0.15
     min_time_for_gates_s: float = 10.0
+    total_timeout_s: int = 600  # teto da otimização inteira
 
     def __post_init__(self) -> None:
         _validate_selection_policy(self.selection_policy)
@@ -71,6 +72,7 @@ class MCTSConfig:
         _validate_composite_timeout_s(self.composite_timeout_s)
         _validate_prune_relative_margin(self.prune_relative_margin)
         _validate_min_time_for_gates_s(self.min_time_for_gates_s)
+        _validate_total_timeout_s(self.total_timeout_s)
 
 
 def _validate_selection_policy(policy: str) -> None:
@@ -182,6 +184,11 @@ def _validate_min_time_for_gates_s(min_time_for_gates_s: float) -> None:
         )
 
 
+def _validate_total_timeout_s(total_timeout_s: int) -> None:
+    if total_timeout_s < 120:
+        raise ValueError("total_timeout_s must be at least 120 seconds")
+
+
 def load_mcts_config() -> MCTSConfig:
     load_dotenv()
     return MCTSConfig(
@@ -227,4 +234,5 @@ def load_mcts_config() -> MCTSConfig:
         composite_timeout_s=int(os.environ.get("MCTS_COMPOSITE_TIMEOUT_S", "45")),
         prune_relative_margin=float(os.environ.get("MCTS_PRUNE_RELATIVE_MARGIN", "0.15")),
         min_time_for_gates_s=float(os.environ.get("MCTS_MIN_TIME_FOR_GATES_S", "10.0")),
+        total_timeout_s=int(os.environ.get("MCTS_TOTAL_TIMEOUT_S", "600")),
     )

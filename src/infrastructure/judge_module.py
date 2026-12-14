@@ -1,5 +1,4 @@
 import dspy
-from src.utils.unicode_sanitizer import _sanitize_unicode_for_api
 
 
 class JudgeModule(dspy.Module):
@@ -18,7 +17,7 @@ class JudgeModule(dspy.Module):
             regras_adicionais = 'Preservar todas as regras comportamentais anteriores.'
 
         return self.judge(
-            skill_original=_sanitize_unicode_for_api(skill_original),
-            skill_otimizada=_sanitize_unicode_for_api(skill_otimizada),
-            regras_adicionais=_sanitize_unicode_for_api(regras_adicionais),
+            skill_original=skill_original,
+            skill_otimizada=skill_otimizada,
+            regras_adicionais=regras_adicionais,
         )

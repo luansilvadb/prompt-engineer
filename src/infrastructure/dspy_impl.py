@@ -2,9 +2,9 @@ import dspy
 import re
 import logging
 from pathlib import Path
+from typing import Literal
 from src.signatures import Avaliacao, AvaliacaoModoB
 from src.utils.fresh_answers import wants_fresh_answer
-from src.utils.unicode_sanitizer import _sanitize_unicode_for_api
 from src.infrastructure.judge_module import JudgeModule
 from src.domain.agent_interfaces import (
     DiscoveredStrategy,
@@ -13,7 +13,9 @@ from src.domain.agent_interfaces import (
     IStrategyDiscoverer,
     ISelfReflectiveAgent,
     IMutadorCognitivoAgent,
-    IAvaliadorModoB
+    IAvaliadorModoB,
+    IProvaPratica,
+    VereditoComparacao,
 )
 
 class StrategyDiscovererSignature(dspy.Signature):
@@ -31,7 +33,7 @@ class SelfReflectiveAgentSignature(dspy.Signature):
     feedback_juiz: str = dspy.InputField(desc="Feedback detalhado do avaliador explicando os motivos da nota.")
     estrategia_mutacao: str = dspy.InputField(desc="Estratégia de mutação a ser aplicada nesta iteração. Siga rigorosamente a diretriz.")
     critica: str = dspy.OutputField(desc="Análise do feedback e proposta de qual nova abordagem testar (proibido dizer que está perfeito).")
-    nova_instrucao: str = dspy.OutputField(desc="A nova skill reescrita e otimizada, formatada em Markdown.")
+    nova_instrucao: str = dspy.OutputField(desc="A nova skill reescrita e otimizada, formatada em Markdown, no mesmo idioma da instrucao_anterior.")
 
 class MutadorCognitivoAgentSignature(dspy.Signature):
     """Analisa a instrução com derivação lógica estruturada obrigatória. OBRIGATÓRIO: preencha
@@ -47,7 +49,9 @@ class MutadorCognitivoAgentSignature(dspy.Signature):
     ## Conclusao
     [conclusão final]
 
-    NOTA: Use 'Raciocinio', 'Regras', 'Conclusao' (sem acentos) nos headings."""
+    NOTA: Use 'Raciocinio', 'Regras', 'Conclusao' (sem acentos) nos headings. Se a instrucao_anterior
+    não estiver em português, escreva tudo no idioma dela, inclusive os headings (em inglês:
+    'Reasoning', 'Rules', 'Conclusion')."""
     instrucao_anterior: str = dspy.InputField()
     nota_anterior: str = dspy.InputField()
     feedback_juiz: str = dspy.InputField(desc="Feedback detalhado do avaliador explicando os motivos da nota.")
@@ -57,7 +61,7 @@ class MutadorCognitivoAgentSignature(dspy.Signature):
         desc="Derivação lógica obrigatória com campos: premissas | deducoes | conclusao. Não pode ser genérico."
     )
     nova_instrucao: str = dspy.OutputField(
-        desc="A nova skill reescrita em Markdown. DEVE conter EXATAMENTE as seções: ## Raciocinio, ## Regras, ## Conclusao (use sem acento nos headings)."
+        desc="A nova skill reescrita em Markdown. DEVE conter EXATAMENTE as seções: ## Raciocinio, ## Regras, ## Conclusao (use sem acento nos headings), com títulos e texto no mesmo idioma da instrucao_anterior."
     )
 
 class AvaliadorDeSkillSignature(dspy.Signature):
@@ -115,6 +119,30 @@ class AvaliadorModoBSignature(dspy.Signature):
     feedback_detalhado: str = dspy.OutputField(desc="Explicação detalhada dos pontos fortes e fracos, justificando as notas.")
 
 
+class GeradorPedidosSignature(dspy.Signature):
+    """Cria pedidos realistas que um usuário faria a um agente que segue a skill.
+
+    Cada pedido será respondido uma única vez, sem ferramentas, arquivos ou internet: ponha no próprio
+    texto todo o contexto necessário (o plano, o código, os dados). Varie, sem repetir a situação: casos
+    comuns, casos com pouca informação e casos que ponham à prova uma regra da skill. Escreva no mesmo
+    idioma da skill. Não cite a skill nem diga que é um teste."""
+    skill: str = dspy.InputField()
+    quantidade: int = dspy.InputField()
+    pedidos: list[str] = dspy.OutputField(desc="Exatamente a quantidade pedida, cada item com a mensagem completa do usuário.")
+
+class ComparadorRespostasSignature(dspy.Signature):
+    """Compara às cegas duas respostas ao mesmo pedido e diz qual atende melhor ao objetivo.
+
+    Julgue só o que está escrito nas respostas. Cumprir o objetivo e as regras dele vale mais do que
+    estilo ou tamanho. A ordem das respostas foi sorteada e não significa nada. Responda 'empate' quando
+    a diferença for pequena ou de gosto."""
+    objetivo: str = dspy.InputField(desc="O que o agente que respondeu tem de fazer e as regras que tem de cumprir.")
+    pedido: str = dspy.InputField()
+    resposta_a: str = dspy.InputField()
+    resposta_b: str = dspy.InputField()
+    motivo: str = dspy.OutputField(desc="Uma ou duas frases com a diferença concreta que decidiu.")
+    vencedora: Literal["A", "B", "empate"] = dspy.OutputField()
+
 
 # Adapters
 
@@ -124,9 +152,9 @@ class DSPyStrategyDiscoverer(IStrategyDiscoverer):
 
     def __call__(self, skill_atual: str, feedbacks_recentes: str, estrategias_conhecidas: str) -> DiscoveredStrategy:
         res = self._predictor(
-            skill_atual=_sanitize_unicode_for_api(skill_atual),
-            feedbacks_recentes=_sanitize_unicode_for_api(feedbacks_recentes),
-            estrategias_conhecidas=_sanitize_unicode_for_api(estrategias_conhecidas)
+            skill_atual=skill_atual,
+            feedbacks_recentes=feedbacks_recentes,
+            estrategias_conhecidas=estrategias_conhecidas
         )
         return DiscoveredStrategy(
             nome_estrategia=res.nome_estrategia,
@@ -139,11 +167,6 @@ class DSPySelfReflectiveAgent(ISelfReflectiveAgent):
         self._fast_predictor = dspy.Predict(SelfReflectiveAgentSignature)
 
     def __call__(self, instrucao_anterior: str, nota_anterior: str, feedback_juiz: str, estrategia_mutacao: str) -> SelfReflectiveOutput:
-        # Sanitização para APIs que não aceitam Unicode (ex: Zhipu/Zai)
-        instrucao_anterior = _sanitize_unicode_for_api(instrucao_anterior)
-        feedback_juiz = _sanitize_unicode_for_api(feedback_juiz)
-        estrategia_mutacao = _sanitize_unicode_for_api(estrategia_mutacao)
-
         # Uso avançado de módulos: selecionar arquitetura baseada na heurística
         if "direto" in estrategia_mutacao.lower() or "simples" in estrategia_mutacao.lower():
             predictor = self._fast_predictor
@@ -178,11 +201,6 @@ class DSPyMutadorCognitivoAgent(IMutadorCognitivoAgent):
         self._predict_predictor = dspy.Predict(MutadorCognitivoAgentSignature)
 
     def __call__(self, instrucao_anterior: str, nota_anterior: str, feedback_juiz: str, estrategia_mutacao: str) -> MutadorCognitivoAgentOutput:
-        # Sanitização para APIs que não aceitam Unicode (ex: Zhipu/Zai)
-        instrucao_anterior = _sanitize_unicode_for_api(instrucao_anterior)
-        feedback_juiz = _sanitize_unicode_for_api(feedback_juiz)
-        estrategia_mutacao = _sanitize_unicode_for_api(estrategia_mutacao)
-
         # Se a estratégia já exige raciocínio explícito estruturado, 
         # ChainOfThought pode causar redundância dupla. Podemos usar Predict em heurísticas lógicas.
         if "premissas" in estrategia_mutacao.lower() or "dedução" in estrategia_mutacao.lower():
@@ -196,6 +214,7 @@ class DSPyMutadorCognitivoAgent(IMutadorCognitivoAgent):
             "## Raciocinio\n[analise logica]\n\n"
             "## Regras\n[regras derivadas]\n\n"
             "## Conclusao\n[conclusao final]\n"
+            "Títulos e texto ficam no idioma da instrucao_anterior.\n"
         )
 
         max_retries = 2
@@ -305,9 +324,9 @@ class DSPyAvaliadorModoB(IAvaliadorModoB):
             regras_adicionais = 'Preservar todas as regras comportamentais anteriores.'
 
         res = self._predictor(
-            skill_original=_sanitize_unicode_for_api(skill_original),
-            skill_otimizada=_sanitize_unicode_for_api(skill_otimizada),
-            regras_adicionais=_sanitize_unicode_for_api(regras_adicionais)
+            skill_original=skill_original,
+            skill_otimizada=skill_otimizada,
+            regras_adicionais=regras_adicionais
         )
 
         return AvaliacaoModoB(
@@ -321,6 +340,33 @@ class DSPyAvaliadorModoB(IAvaliadorModoB):
             nota_anti_fragilidade=float(res.nota_anti_fragilidade),
             feedback_detalhado=res.feedback_detalhado
         )
+
+class DSPyProvaPratica(IProvaPratica):
+    def __init__(self):
+        self._gerador = dspy.Predict(GeradorPedidosSignature)
+        self._comparador = dspy.Predict(ComparadorRespostasSignature)
+
+    def gerar_pedidos(self, skill: str, quantidade: int) -> list[str]:
+        return list(self._gerador(skill=skill, quantidade=quantidade).pedidos or [])
+
+    def executar(self, skill: str, pedido: str) -> str:
+        """Usa a skill como o agente a usaria: instrução do sistema, com o pedido do usuário logo depois."""
+        resposta = dspy.settings.lm(messages=[
+            {"role": "system", "content": skill},
+            {"role": "user", "content": pedido},
+        ])[0]
+        # Modelos que mostram o raciocínio devolvem um dicionário, com a resposta em "text".
+        return (resposta.get("text") if isinstance(resposta, dict) else resposta) or ""
+
+    def comparar(self, objetivo: str, pedido: str, resposta_a: str, resposta_b: str) -> VereditoComparacao:
+        res = self._comparador(
+            objetivo=objetivo,
+            pedido=pedido,
+            resposta_a=resposta_a,
+            resposta_b=resposta_b,
+        )
+        return VereditoComparacao(vencedora=res.vencedora, motivo=res.motivo or "")
+
 
 avaliador_modo_b_module = JudgeModule()
 

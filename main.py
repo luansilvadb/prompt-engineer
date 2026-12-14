@@ -36,6 +36,7 @@ def _build_optimizer(skill_text: str, container, emitter: JobEventEmitter) -> Op
         experience_store=container.get_experience_store(),
         bandit=container.get_bandit(),
         strategy_registry=container.get_strategy_registry(),
+        prova_pratica=container.get_prova_pratica(),
     )
 
 

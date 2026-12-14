@@ -208,49 +208,29 @@ def test_drift_thresholds_override(monkeypatch):
     assert cfg['repetitions'] == 5
 
 
-def test_litellm_sanitization_patch():
-    import litellm
-    with setup_dspy_mocks():
-        setup(model_name='glm-4', model_prefix='zhipu', api_key='zhipu-key')
-
-    captured = {}
-    orig = getattr(litellm, '_orig_completion', litellm.completion)
-    def mock_inner_completion(*args, **kwargs):
-        captured['kwargs'] = kwargs
-        return {"choices": [{"message": {"content": "ok"}}]}
-
-    with patch('litellm.completion', side_effect=mock_inner_completion):
-        # Trigger setup to wrap litellm.completion
-        litellm._sanitization_patched = False
-        setup(model_name='glm-4', model_prefix='zhipu', api_key='zhipu-key')
-        messages = [{"role": "user", "content": "teste — com travessão \u2014 e ácentôs"}]
-        litellm.completion(model="gpt-3.5-turbo", api_key="sk-mock", messages=messages)
-
-    sanitized_content = captured['kwargs']['messages'][0]['content']
-    assert '\u2014' not in sanitized_content
-    assert '—' not in sanitized_content
-    assert '--' in sanitized_content
+TEXTO_COM_ACENTOS = 'Não altere citações — nem “aspas” 你好 ✅'
 
 
+@pytest.mark.parametrize('prefixo', ['openai', 'zhipu'])
 @pytest.mark.parametrize('adapter', [None, dspy.JSONAdapter()], ids=['chat', 'json'])
-def test_setup_real_limpa_unicode_no_pedido_e_hifen_na_resposta(monkeypatch, provedor_local, adapter):
-    """Os dois ajustes dependem de como o DSPy chama o litellm; por isso requirements.txt limita a versão."""
+def test_setup_real_mantem_acentos_no_pedido_e_troca_hifen_na_resposta(monkeypatch, provedor_local, adapter, prefixo):
+    """A troca do hífen depende de como o DSPy chama o litellm; por isso requirements.txt limita a versão."""
     endereco, pedidos = provedor_local
     monkeypatch.setenv('LITELLM_LOG', 'ERROR')
-    monkeypatch.setattr(litellm, 'completion', litellm.completion)  # setup() troca a função: desfaz no fim
-    monkeypatch.setattr(litellm, '_sanitization_patched', False, raising=False)
+    for chave in ('ZAI_API_KEY', 'ZHIPUAI_API_KEY'):
+        monkeypatch.setenv(chave, '')  # setup() grava as duas: desfaz no fim
     monkeypatch.setattr(litellm, 'drop_params', litellm.drop_params)
     monkeypatch.setattr('src.config.dspy.configure', lambda **_: None)
-    lm = setup(model_name='juiz-simulado', model_prefix='openai', api_base=endereco, api_key='x')
+    lm = setup(model_name='juiz-simulado', model_prefix=prefixo, api_base=endereco, api_key='x')
 
     with dspy.context(lm=lm, adapter=adapter), fresh_answers():
         resultado = DSPyAvaliadorModoB()(
-            skill_original='Olá — não altere citações', skill_otimizada='Olá', regras_adicionais='Só isso.'
+            skill_original=TEXTO_COM_ACENTOS, skill_otimizada='Olá', regras_adicionais='Só isso.'
         )
 
     assert resultado.nota_anti_fragilidade == 80.0
     assert pedidos
-    assert all(json.dumps(json.loads(p), ensure_ascii=False).isascii() for p in pedidos)
+    assert all(TEXTO_COM_ACENTOS in json.dumps(json.loads(p), ensure_ascii=False).replace('\\"', '"') for p in pedidos)
 
 
 @contextmanager
