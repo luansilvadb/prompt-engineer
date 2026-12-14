@@ -21,6 +21,7 @@ from src.domain.config import load_mcts_config
 from src.domain.mcts import MCTSNode
 from src.experience_store import Experience, SqliteExperienceStore, hash_instruction
 from src.infrastructure.dspy_impl import (
+    NO_TOOLS_NOTICE,
     DSPyProvaPratica,
     NormalizingLM,
     cognitive_agent,
@@ -204,6 +205,20 @@ def test_so_a_finalista_vai_a_prova_final_e_se_perder_fica_a_original(optimize, 
     shown = scores(job)
     assert len(shown) == 3
     assert sorted(shown.values())[-2:] == [pytest.approx(0.25), 0.5]  # a maior nota é a da original
+
+
+def test_a_original_e_a_nova_recebem_o_mesmo_aviso_de_que_nao_ha_ferramentas(optimize):
+    """Em todas as execuções, as 6 da triagem e as 6 da prova final, o aviso vem logo depois da skill."""
+    lm = FakeLM(BETTER)
+
+    optimize(lm, num_threads=1, max_iterations=1)
+
+    assert "No tools are available" in NO_TOOLS_NOTICE
+    assert "Always reply to the user in text" in NO_TOOLS_NOTICE
+    runs = [prompt.partition(NO_TOOLS_NOTICE) for prompt in lm.seen["run"]]
+    assert sorted((skill.strip(), notice, request.strip()) for skill, notice, request in runs) == sorted(
+        (skill.strip(), NO_TOOLS_NOTICE, f"Grill me about plan {i}.") for skill in (ORIGINAL, BETTER) for i in range(6)
+    )
 
 
 class Blind(FakeLM):
