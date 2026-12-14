@@ -308,7 +308,7 @@ def test_golden_set_load_malformed_json_falls_back_to_empty(tmp_path):
         logger.remove(sink_id)
     assert gs.probes == []
     assert gs.is_empty()
-    assert 'Erro ao carregar golden set' in log_output.getvalue()
+    assert 'Golden set com JSON inválido' in log_output.getvalue()
 
 
 @patch('src.drift.golden.GOLDEN_DIR', None)

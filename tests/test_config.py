@@ -1,7 +1,7 @@
 import json
 import os
 from contextlib import contextmanager
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import dspy
 import litellm
@@ -121,8 +121,8 @@ def test_setup_normal_model_configures_dspy(monkeypatch):
     assert call_kwargs['model'] == 'gpt-4o'
     assert call_kwargs['api_key'] == 'my-key'
     assert call_kwargs['api_base'] == 'https://api.test'
-    mocks['configure'].assert_called_once_with(lm=mocks['lm_instance'])
-    assert lm is mocks['lm_instance']
+    mocks['configure'].assert_called_once_with(lm=lm)
+    assert lm._wrapped_lm is mocks['lm_instance']
 
 
 def test_setup_zhipu_provider_sets_zhipu_env(monkeypatch):
@@ -143,7 +143,7 @@ def test_setup_swallows_runtime_error_from_configure(monkeypatch):
     with setup_dspy_mocks(configure_side_effect=RuntimeError("already configured")) as mocks:
         lm = setup(model_name='gpt-4o', model_prefix='', api_key='k')
 
-    assert lm is mocks['lm_instance']
+    assert lm._wrapped_lm is mocks['lm_instance']
 
 
 def test_drift_thresholds_defaults(monkeypatch):
@@ -200,7 +200,7 @@ def test_setup_real_mantem_acentos_no_pedido_e_troca_hifen_na_resposta(monkeypat
 @contextmanager
 def setup_dspy_mocks(configure_side_effect=None):
     """Isola setup() de efeitos colaterais reais do DSPy e litellm."""
-    lm_instance = MagicMock(name='lm')
+    lm_instance = dspy.LM('gpt-4o')  # de verdade: o setup() lê os atributos dele
     with patch('src.config.dspy.LM', return_value=lm_instance) as lm_class, \
          patch('src.config.dspy.configure', side_effect=configure_side_effect) as configure:
         yield {

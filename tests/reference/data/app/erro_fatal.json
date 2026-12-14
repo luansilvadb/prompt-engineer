@@ -5,7 +5,7 @@
 ["tela", "[Container] Health check OK — todas as dependências validadas.\n"],
 ["registro", "INFO", "Job id1-inteiro iniciado em background"],
 ["arquivo", "src/outputs/jobs/id1-inteiro.json", "073648c3b82292ac"],
-["registro", "ERROR", "Job {} falhou | duração={:.1f}s | model={} | erro={}", "id1-inteiro", "0.0", "None", "invalid literal for int() with base 10: 'muitas'"],
+["registro", "ERROR", "Job %s falhou | duração=%.1fs | model=%s | erro=%s", "id1-inteiro", "0.0", "None", "invalid literal for int() with base 10: 'muitas'"],
 ["registro", "INFO", "SSE stream iniciado para job id1-inteiro"],
 ["http", "GET /api/stream/id1-inteiro", {}, 200, "text/event-stream; charset=utf-8", [["data: {\"text\": \"[*] Configurando o provedor e modelo de IA...\"}"], ["@4afcf68b869b4c9f"], ["event: end", "data: error"]]],
 ["http", "GET /api/jobs/id1-inteiro", {}, 200, "application/json", {"id": "id1-inteiro", "status": "error", "original_skill": "@5a35925d03a391bc", "result": null, "logs": ["[*] Configurando o provedor e modelo de IA...", "@33390a7ad96e9229"], "mcts_nodes": [], "model_name": null, "model_prefix": null, "regras_adicionais": ""}],
