@@ -1,10 +1,14 @@
 import datetime
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 
 JOBS_DIR = Path('src/outputs/jobs')
+
+# O id chega pela URL e vira nome de arquivo: sem barra, ponto nem dois-pontos, ele não sai de JOBS_DIR.
+_JOB_ID = re.compile(r'[A-Za-z0-9_-]+')
 
 
 def save_optimized_skill(content: str) -> Path:
@@ -107,7 +111,7 @@ def load_all_jobs(skip: int = 0, limit: int = 50, status: str = None) -> dict:
 def load_job(job_id: str) -> dict:
     init_store()
     file_path = JOBS_DIR / f"{job_id}.json"
-    if not file_path.exists():
+    if not _JOB_ID.fullmatch(job_id) or not file_path.exists():
         return None
 
     try:
@@ -120,7 +124,7 @@ def load_job(job_id: str) -> dict:
 def delete_job(job_id: str) -> bool:
     init_store()
     file_path = JOBS_DIR / f"{job_id}.json"
-    if file_path.exists():
+    if _JOB_ID.fullmatch(job_id) and file_path.exists():
         try:
             file_path.unlink()
             return True
