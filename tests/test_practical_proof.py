@@ -87,6 +87,34 @@ def test_so_toma_o_lugar_da_campea_quem_vence_dois_de_tres(prove, outcomes, appr
     assert (verdict.score > NEUTRAL_SCORE) is approved
 
 
+@pytest.mark.parametrize(
+    ("against_original", "approved"),
+    [
+        (("new", "new", "new"), True),
+        (("tie", "tie", "old"), True),  # empatar com ela não desfaz a vitória sobre a campeã
+        (("new", "old", "old"), False),
+        (("new", RuntimeError("caiu"), "old"), False),
+    ],
+)
+def test_quem_vence_a_campea_mas_perde_para_a_original_nao_toma_o_lugar(prove, against_original, approved):
+    agent = Agent(*against_original)
+    champion, compare, answer = CANDIDATE + " Be brief.", agent.comparar, agent.executar
+    agent.executar = lambda skill, pedido: (
+        f"champion answer to {pedido}" if skill == champion else answer(skill, pedido)
+    )
+    agent.comparar = lambda objetivo, pedido, a, b: (
+        VereditoComparacao("A" if a.startswith("new") else "B", "melhor que a campeã", "falta o prazo")
+        if "champion" in a + b
+        else compare(objetivo, pedido, a, b)
+    )
+    proof = prove(agent)
+
+    verdict = proof.judge(CANDIDATE, proof.face(champion, ATTACKS))
+
+    assert verdict.approved is approved
+    assert ("Superou a campeã, mas a original é melhor: motivo do juiz" in verdict.note) is ("old" in against_original)
+
+
 def test_a_campea_responde_uma_vez_a_cada_ataque_e_todas_as_desafiantes_enfrentam_a_mesma_resposta(prove):
     agent = Agent("old", "old", "old")
     proof = prove(agent)

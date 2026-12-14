@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from src.domain.agent_interfaces import IProvaPratica
@@ -124,6 +124,7 @@ class PracticalProof:
         self._rng = rng or random.Random()
 
         self._reserved: list[str] = []  # ninguém responde a estes antes da prova final
+        self._original_answers: dict[str, str] = {}  # aos ataques
         self._lock = threading.Lock()
         self._seen = {hash_instruction(original)}
         self._refused: Counter[str] = Counter()
@@ -144,16 +145,20 @@ class PracticalProof:
         return False
 
     def face(self, champion: str, attacks: list[str]) -> dict[str, str]:
-        """O que a campeã responde a cada ataque. Ficam de fora o reservado para a prova final e o que falhou."""
+        """O que a campeã responde a cada ataque. Ficam de fora o reservado para a prova final e o que falhou.
+
+        A original responde aos mesmos: os duelos conferem também se a versão nova não ficou pior que ela."""
         texts = dict.fromkeys(a.strip() for a in attacks if isinstance(a, str))
         unseen = [text for text in texts if text and text not in self._reserved][:REQUESTS]
-        futures = [(attack, self._submit(self._answer, champion, attack)) for attack in unseen]
+        skills = dict.fromkeys((self._original, champion))  # uma só, na primeira rodada
+        futures = [(attack, [self._submit(self._answer, skill, attack) for skill in skills]) for attack in unseen]
         answers = {}
-        for attack, future in futures:
+        for attack, pair in futures:
             try:
-                answers[attack] = self._wait(future)
+                texts = [self._wait(future) for future in pair]
             except Exception:
                 continue
+            self._original_answers[attack], answers[attack] = texts[0], texts[-1]
         return answers
 
     def judge(self, candidate: str, champion_answers: dict[str, str]) -> Verdict:
@@ -235,7 +240,7 @@ class PracticalProof:
         duels = []
         for request, future in futures:
             try:
-                duels.append(self._wait(future, calls=2))
+                duels.append(self._wait(future, calls=3))
             except Exception as e:
                 duels.append(Duel(request, _ERROR, str(e)[:200] or type(e).__name__))
         count = Counter(duel.outcome for duel in duels)
@@ -244,7 +249,7 @@ class PracticalProof:
         verdict = Verdict(
             approved,
             count[_WIN] / REQUESTS,
-            f"Respondeu melhor que a campeã em {count[_WIN]} de {len(duels)} ataques.\n{notes}",
+            f"Venceu {count[_WIN]} de {len(duels)} ataques.\n{notes}",
             tuple(duel for duel in duels if duel.outcome != _ERROR),
             # Com erros, só é derrota de verdade se nem os pedidos que falharam dariam a vitória.
             undecided=not approved and count[_WIN] + count[_ERROR] >= WINS_NEEDED,
@@ -254,8 +259,18 @@ class PracticalProof:
         return "erro" if verdict.undecided else "prova", verdict
 
     def _compare_on(self, candidate: str, request: str, champion_answer: str) -> Duel:
+        """Vence quem responde melhor que a campeã sem perder para a original.
+
+        Sem a original, a busca se afastaria dela: cada campeã só um pouco diferente da anterior, e a última, pior."""
         answer = self._answer(candidate, request)
-        return self._duel(request, champion_answer, answer, self._rng.random() < 0.5)
+        duel = self._duel(request, champion_answer, answer, self._rng.random() < 0.5)
+        original_answer = self._original_answers[request]
+        if not duel.won or original_answer == champion_answer:
+            return duel
+        against_original = self._duel(request, original_answer, answer, self._rng.random() < 0.5)
+        if against_original.outcome != _LOSS:
+            return duel
+        return replace(against_original, why=f"Superou a campeã, mas a original é melhor: {against_original.why}")
 
     def _duel(self, request: str, old_answer: str, new_answer: str, new_is_a: bool) -> Duel:
         if new_answer.strip() == old_answer.strip():

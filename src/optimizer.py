@@ -37,6 +37,7 @@ FAILED_ROUNDS = 3  # rodadas seguidas com falha técnica que encerram a busca
 FAILED_ROUND_PAUSE_S = 30
 TRIES = 2  # da mesma chamada, depois de um erro, e da mesma ideia, depois de uma recusa
 RATE_LIMIT_PAUSE_S = 15
+ASKED_SIZE = 0.9  # parte do limite de tamanho pedida ao autor: modelos não contam caracteres com exatidão
 TOKENS_PER_CALL = 2000  # estimativa conservadora
 FAILURES_KEPT = 8
 EXCERPT = 1500  # caracteres de cada ataque e de cada resposta mostrados ao inventor
@@ -156,8 +157,10 @@ class Optimizer:
                 winner = self._run_round(champion)
             except Exception as e:
                 failed += 1
-                if not self._emitter.is_cancelled():
+                if self._remaining_time(1):
                     self._error(f"[!] A rodada {self._round} falhou: {str(e) or type(e).__name__}")
+                elif not self._emitter.is_cancelled():
+                    self._log(f"[*] O tempo da busca acabou no meio da rodada {self._round}.")
             else:
                 failed = 0
                 champion, stale = (winner, 0) if winner else (champion, stale + 1)
@@ -222,10 +225,18 @@ class Optimizer:
     def _challenge(self, champion: Version, idea: str, answers: dict[str, str]) -> tuple[Version, Verdict] | None:
         """Transforma a ideia em uma desafiante e a leva ao duelo. Barrada antes dele, tem mais uma chance."""
         challenger = Version("", parent=champion, idea=idea)
-        limit, refusal = MAX_SIZE_RATIO * len(self.skill_original.strip()), ""
+        limit, refusal = int(ASKED_SIZE * MAX_SIZE_RATIO * len(self.skill_original.strip())), ""
         try:
             for _ in range(TRIES):
-                new = self._ask(self._evolution.aplicar, champion.instruction, idea, self._wish, limit, refusal)
+                new = self._ask(
+                    self._evolution.aplicar,
+                    self.skill_original,
+                    champion.instruction,
+                    idea,
+                    self._wish,
+                    limit,
+                    refusal,
+                )
                 verdict = self._proof.judge(new.instrucao, answers)
                 result = "VENCEU" if verdict.approved else "NÃO PASSOU"
                 self._log(f"    [Desafiante] {challenger.title}: {result}. {verdict.note}")

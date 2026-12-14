@@ -204,7 +204,7 @@ def test_os_ataques_de_cada_rodada_nascem_das_falhas_da_campea_daquela_hora(opti
         assert f"Attack {number - 1}.1" in failures  # o pedido em que a campeã foi mal
         assert f"Ainda faltou: ignora o {gap}" in failures
         faced = [run for run in lm.seen["run"] if run["user"].startswith(f"Attack {number}.")]
-        assert len(faced) == 6  # a campeã e a desafiante, nos 3 ataques
+        assert len(faced) == 9  # a original, a campeã e a desafiante, nos 3 ataques
         assert all(f"exploit {gap}." in run["user"] for run in faced)
 
 
@@ -232,7 +232,7 @@ def test_o_inventor_ve_as_respostas_aos_ataques_e_o_resultado_das_ideias_ja_test
     assert first["ideias_testadas"] == ""
     assert "Pedido: Attack 1.1: exploit the unknown.\nResposta da skill: Attack 1.1" in first["falhas"]
     assert "Ideia 1 (área 1): faça 1." in second["ideias_testadas"]
-    assert "Resultado: Respondeu melhor que a campeã em 0 de 3 ataques." in second["ideias_testadas"]
+    assert "Resultado: Venceu 0 de 3 ataques." in second["ideias_testadas"]
     assert "Ainda faltou: ignora o gap 1" in second["falhas"]
 
 
@@ -338,14 +338,17 @@ def test_sem_o_campo_preenchido_o_objetivo_do_juiz_e_so_a_original(optimize):
     assert {prompt["o_que_melhorar"] for prompt in lm.seen["attacker"]} == {""}
 
 
-def test_idioma_e_limite_de_quatro_vezes_chegam_ao_autor(optimize):
+def test_a_original_o_idioma_e_o_limite_chegam_ao_autor_em_todas_as_rodadas(optimize):
     lm = FakeLM(HABIT)
 
     optimize(lm, num_threads=1)
 
+    assert lm.seen["author"][1]["instrucao_anterior"] == evolved("Habit 1.")
     for prompt in lm.seen["author"]:
+        assert prompt["skill_original"] == ORIGINAL.strip()
         assert "in the same language as instrucao_anterior" in prompt["system"]
-        assert prompt["limite_de_caracteres"] == str(4 * len(ORIGINAL.strip()))  # da original, e não da campeã
+        limit = int(prompt["limite_de_caracteres"])  # da original, e não da campeã, com folga para o modelo errar a conta
+        assert 3.5 * len(ORIGINAL.strip()) < limit < 4 * len(ORIGINAL.strip())
 
 
 def test_entre_duas_que_venceram_igual_fica_a_mais_curta(optimize):
@@ -414,7 +417,7 @@ def test_so_a_ultima_campea_vai_a_prova_final_e_se_perder_fica_a_original(optimi
     job, logs = optimize(lm, num_threads=threads)
 
     assert job.result == ORIGINAL
-    assert "Respondeu melhor que a campeã em 2 de 3 ataques." in logs
+    assert "Venceu 2 de 3 ataques." in logs
     assert logs.count("[Prova Final] RECUSADA") == 1
     assert "A skill original foi mantida: a melhor versão venceu só 2 de 3 pedidos da prova final" in logs
     assert "Skill otimizada preservada" not in logs
@@ -552,6 +555,8 @@ def test_estourou_o_tempo_sem_vencedora_mantem_a_original_e_diz_que_foi_o_tempo(
 
     assert job.result == ORIGINAL
     assert "A skill original foi mantida: o limite de 30 minutos acabou; " in logs
+    assert "[*] O tempo da busca acabou no meio da rodada " in logs
+    assert "falhou" not in logs
 
 
 def test_modelo_fora_do_ar_mantem_a_original(optimize):

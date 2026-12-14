@@ -70,11 +70,14 @@ class EvolucaoSignature(dspy.Signature):
     precisar dela. Interessa o comportamento, não a metáfora: não cite a área de origem.
 
     ORDENS OBRIGATÓRIAS (valem mais que a ideia):
-    - Mantenha todas as regras da instrucao_anterior, de preferência com as mesmas palavras, sem afrouxar nem contradizer nenhuma.
+    - Mantenha todas as regras da skill_original, com as mesmas palavras, sem afrouxar nem contradizer nenhuma. Só o_que_melhorar pode pedir para mudar esse texto.
+    - O que a instrucao_anterior tem a mais veio de ideias passadas: mantenha o que ajuda. Para caber no limite_de_caracteres, junte, encurte ou tire essas partes, nunca as da skill_original.
+    - Escreva regras que sirvam a qualquer pedido do assunto. Não faça regra nem seção para o tema de um pedido só.
     - Escreva a nova_instrucao inteira, inclusive os títulos, no mesmo idioma da instrucao_anterior. Não traduza nada: o idioma destas orientações não importa.
     - MANDATORY: write the whole nova_instrucao, headings included, in the same language as instrucao_anterior. Never translate it.
     - Não passe do limite_de_caracteres."""
-    instrucao_anterior: str = dspy.InputField()
+    skill_original: str = dspy.InputField(desc="A skill do usuário, como ele a escreveu.")
+    instrucao_anterior: str = dspy.InputField(desc="A melhor versão até agora. É dela que a nova parte.")
     ideia: str = dspy.InputField(desc="O comportamento novo.")
     o_que_melhorar: str = dspy.InputField(desc="O que o usuário quer melhorar na skill. Pode vir vazio.")
     limite_de_caracteres: int = dspy.InputField()
@@ -174,8 +177,11 @@ class DSPyEvolucao(IEvolucao):
         )
         return list(res.ideias or [])
 
-    def aplicar(self, skill: str, ideia: str, o_que_melhorar: str, limite: int, recusa: str) -> NovaVersao:
+    def aplicar(
+        self, original: str, skill: str, ideia: str, o_que_melhorar: str, limite: int, recusa: str
+    ) -> NovaVersao:
         res = self._autor(
+            skill_original=original,
             instrucao_anterior=skill,
             ideia=ideia,
             o_que_melhorar=o_que_melhorar,
