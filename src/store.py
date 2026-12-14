@@ -8,7 +8,7 @@ from pathlib import Path
 JOBS_DIR = Path('src/outputs/jobs')
 
 # O id chega pela URL e vira nome de arquivo: sem barra, ponto nem dois-pontos, ele não sai de JOBS_DIR.
-_JOB_ID = re.compile(r'[A-Za-z0-9_-]+')
+_JOB_ID = re.compile(r'[\w-]+')
 
 
 def save_optimized_skill(content: str) -> Path:

@@ -71,6 +71,14 @@ def outside(tmp_path, monkeypatch):
     return file
 
 
+@pytest.mark.parametrize("job_id", ["0b6f2a3e-1111-4222-8333-444455556666", "job_órfão"])
+def test_job_in_the_folder_is_read_and_deleted(outside, job_id):
+    (store.JOBS_DIR / f"{job_id}.json").write_text('{"status": "completed"}', encoding="utf-8")
+    assert client.get(f"/api/jobs/{job_id}").json() == {"status": "completed"}
+    assert client.delete(f"/api/jobs/{job_id}").status_code == 200
+    assert client.get(f"/api/jobs/{job_id}").status_code == 404
+
+
 @pytest.mark.parametrize("job_id", ["../fora", "..\\fora", "x/../../fora", "{absoluto}", "{absoluto com /}"])
 def test_job_outside_the_folder_is_not_read_nor_deleted(outside, job_id):
     absolute = outside.with_suffix("")
