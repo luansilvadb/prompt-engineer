@@ -79,7 +79,7 @@ export class ConfigView {
                 this._showSavedIndicator();
                 showToast('Configurações salvas com sucesso!', 'success');
             } catch (e) {
-                showToast('Erro ao salvar configurações.', 'error');
+                showToast(`Erro ao salvar configurações: ${e.message}`, 'error', 6000);
             } finally {
                 el.btnSaveConfig.disabled = false;
             }

@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
@@ -15,8 +16,9 @@ frontend_dir = base_dir / 'frontend'
 @router.get('/{catchall:path}')
 async def serve_spa(catchall: str):
     if catchall:
-        file_path = frontend_dir / catchall
-        if file_path.is_file():
+        # abspath resolve o ".." só no texto: o que está fora da pasta é recusado sem tocar no disco nem na rede.
+        file_path = Path(os.path.abspath(frontend_dir / catchall))
+        if file_path.is_relative_to(frontend_dir) and file_path.is_file():
             return FileResponse(file_path)
 
     index_file = frontend_dir / 'index.html'
