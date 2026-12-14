@@ -289,7 +289,28 @@ def test_rodada_que_falha_nao_conta_como_sem_avanco_e_espera_antes_da_proxima(op
     assert rounds(logs) == 8
     assert "[!] A rodada 3 falhou: o inventor não trouxe nenhuma ideia." in logs
     assert "2 rodadas seguidas sem avanço. A busca terminou." in logs
-    assert pauses == [30] * 4
+    assert sum(pauses) == 4 * 30
+
+
+@pytest.mark.parametrize("failure", ["rodada", "limite de uso"])
+def test_cancelar_interrompe_a_pausa(optimize, monkeypatch, failure):
+    lm, pauses = FakeLM(), []
+    if failure == "rodada":
+        lm._inventor = lambda fields, turn: {"diagnostico": "d", "ideias": "[]"}
+    else:
+        lm._inventor = MagicMock(side_effect=RuntimeError("429 RateLimit"))
+
+    def sleep(seconds):
+        pauses.append(seconds)
+        if len(pauses) == 3:
+            jobs["e2e"].status = "cancelled"
+
+    monkeypatch.setattr("time.sleep", sleep)
+    _, logs = optimize(lm, status="cancelled", num_threads=1)
+
+    assert pauses == [0.5] * 3
+    assert rounds(logs) == 1  # nem começa a próxima
+    assert "OTIMIZAÇÃO INTERROMPIDA PELO USUÁRIO." in logs
 
 
 def test_tres_rodadas_seguidas_com_falha_encerram_a_busca(optimize):

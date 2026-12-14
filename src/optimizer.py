@@ -31,6 +31,7 @@ from src.evaluators.practical_proof import (
 )
 from src.experience_store import Experience, SqliteExperienceStore, hash_instruction
 from src.utils.fresh_answers import fresh_answers
+from src.utils.pause import pause
 
 STALE_ROUNDS = 2  # rodadas seguidas sem campeã nova que encerram a busca
 FAILED_ROUNDS = 3  # rodadas seguidas com falha técnica que encerram a busca
@@ -165,6 +166,8 @@ class Optimizer:
                 failed = 0
                 champion, stale = (winner, 0) if winner else (champion, stale + 1)
             self._emit_cost_event()
+            if 0 < failed < FAILED_ROUNDS:
+                pause(FAILED_ROUND_PAUSE_S, self._remaining_time)
             if self._emitter.is_cancelled():
                 self._log("\n[!] OTIMIZAÇÃO INTERROMPIDA PELO USUÁRIO.")
                 break
@@ -174,8 +177,6 @@ class Optimizer:
             if failed == FAILED_ROUNDS:
                 self._error(f"[!] {FAILED_ROUNDS} rodadas seguidas falharam. A busca terminou.")
                 break
-            if failed:
-                time.sleep(self._remaining_time(FAILED_ROUND_PAUSE_S))
         return champion
 
     def _run_round(self, champion: Version) -> Version | None:
@@ -351,7 +352,7 @@ class Optimizer:
                     raise RuntimeError(why) from e
                 self._error(f"    [!] Erro técnico ({attempt}/{TRIES}): {why}")
                 if "RateLimit" in why or "429" in why:
-                    time.sleep(self._remaining_time(RATE_LIMIT_PAUSE_S))
+                    pause(RATE_LIMIT_PAUSE_S, self._remaining_time)
             else:
                 self._count_call(False, (time.perf_counter() - start) * 1000)
                 return answer

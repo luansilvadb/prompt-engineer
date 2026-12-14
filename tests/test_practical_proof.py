@@ -87,12 +87,53 @@ def test_so_toma_o_lugar_da_campea_quem_vence_dois_de_tres(prove, outcomes, appr
     assert (verdict.score > NEUTRAL_SCORE) is approved
 
 
+def test_a_vitoria_no_duelo_precisa_valer_nas_duas_ordens_e_a_segunda_so_e_julgada_depois_da_primeira(prove):
+    agent = Agent("new", "old", "tie")
+
+    won, lost, tied = duel(prove(agent)).duels
+
+    assert (won.won, lost.won, tied.won) == (True, False, False)
+    orders = sorted((request, a.split()[0]) for _, request, a, _ in agent.compared)
+    assert orders[:2] == [("a0", "new"), ("a0", "old")]
+    assert [request for request, _ in orders[2:]] == ["a1", "a2"]
+    assert sorted(request for skill, request in agent.ran if skill == CANDIDATE) == ATTACKS  # a mesma resposta
+
+
+@pytest.mark.parametrize("side", ["A", "B"])
+def test_juiz_que_prefere_um_lado_nao_da_vitoria_no_duelo(prove, side):
+    proof = prove(Agent(side, side, side), rng=random.Random(3))
+    verdicts = [duel(proof, f"{CANDIDATE} Rule {i}.") for i in range(10)]
+
+    assert {verdict.score for verdict in verdicts} == {0.0}
+    duels = [result for verdict in verdicts for result in verdict.duels]
+    assert {result.outcome for result in duels} == {"perdeu", "empatou"}  # na 1ª ordem, ou só na 2ª
+    for result in duels:
+        in_the_second = "Venceu em uma ordem de leitura, mas perdeu na outra: motivo do juiz" in result.why
+        assert in_the_second is (result.outcome == "empatou")
+
+
+def test_o_duelo_tem_tempo_para_todas_as_suas_chamadas(prove):
+    agent, caps = Agent("new", "new", "new"), []
+    champion, answer = CANDIDATE + " Be brief.", agent.executar
+    agent.executar = lambda skill, pedido: (
+        f"old champion answer to {pedido}" if skill == champion else answer(skill, pedido)
+    )
+    proof = prove(agent, time_left=lambda cap: caps.append(cap) or cap, call_timeout=7)
+    answers = proof.face(champion, ATTACKS)
+
+    assert proof.judge(CANDIDATE, answers).approved
+    calls = 1 + len(agent.compared) / len(ATTACKS)  # em cada ataque: a resposta e as comparações
+    assert calls == 5
+    assert max(caps) == calls * 7
+
+
 @pytest.mark.parametrize(
     ("against_original", "approved"),
     [
         (("new", "new", "new"), True),
         (("tie", "tie", "old"), True),  # empatar com ela não desfaz a vitória sobre a campeã
         (("new", "old", "old"), False),
+        (("new", "A", "B"), False),  # perder para ela em uma das ordens já barra
         (("new", RuntimeError("caiu"), "old"), False),
     ],
 )
@@ -112,7 +153,8 @@ def test_quem_vence_a_campea_mas_perde_para_a_original_nao_toma_o_lugar(prove, a
     verdict = proof.judge(CANDIDATE, proof.face(champion, ATTACKS))
 
     assert verdict.approved is approved
-    assert ("Superou a campeã, mas a original é melhor: motivo do juiz" in verdict.note) is ("old" in against_original)
+    lost = verdict.note.count("Superou a campeã, mas perdeu para a original: motivo do juiz")
+    assert lost == sum(outcome in ("old", "A", "B") for outcome in against_original)
 
 
 def test_a_campea_responde_uma_vez_a_cada_ataque_e_todas_as_desafiantes_enfrentam_a_mesma_resposta(prove):
@@ -147,14 +189,14 @@ def test_mesmo_texto_nao_ganha_segunda_chance(prove):
     again = duel(proof, f"\n{CANDIDATE}\n")
 
     assert (again.approved, again.barred) == (False, True)
-    assert len(agent.compared) == 3
+    assert len(agent.compared) == 4  # a vitória é julgada duas vezes
 
 
 def test_juiz_compara_as_cegas_em_ordem_sorteada(prove):
-    agent = Agent("new", "new", "new")
+    agent = Agent("old", "old", "old")
     proof = prove(agent, rng=random.Random(7), wish="Use tom formal.")
     for i in range(10):
-        assert duel(proof, f"{CANDIDATE} Rule {i}.").approved  # vence nos dois lados
+        duel(proof, f"{CANDIDATE} Rule {i}.")  # perde logo na primeira ordem, a sorteada
 
     sides = [a.split()[0] for _, _, a, _ in agent.compared]
     assert 5 < sides.count("new") < 25
@@ -363,6 +405,18 @@ def test_final_repete_uma_vez_a_chamada_que_falha(prove, method, hangs):
     assert attempts.count(attempts[0]) == 2
 
 
+def test_cancelar_interrompe_a_pausa_antes_de_repetir(prove, monkeypatch):
+    slept, agent = [], Agent(final=("new", "new", RuntimeError("caiu")))
+    proof = prove(agent, time_left=lambda cap: 0 if slept else cap)  # cancelada logo no começo da pausa
+    monkeypatch.setattr("src.evaluators.practical_proof.RETRY_PAUSE_S", 5)
+    monkeypatch.setattr("time.sleep", slept.append)
+
+    verdict = proof.confirm(CANDIDATE)
+
+    assert slept == [0.5]
+    assert verdict.note.startswith("não deu tempo de terminar a prova final da melhor versão.")
+
+
 def test_final_nao_repete_derrota_nem_empate(prove):
     agent = Agent(final=("new", "old", "tie"))
 
@@ -401,7 +455,8 @@ def _now(fn, *args):
 
 @pytest.mark.parametrize("judge", ["always A", "coin"])
 def test_juiz_sem_informacao_so_entrega_o_que_a_sorte_permite(judge):
-    """Cada otimização leva 8 versões aos duelos e a melhor à final: a sorte só engana o duelo."""
+    """Cada otimização leva 8 versões aos duelos e a melhor à final. Quem escolhe sempre o mesmo lado não passa
+    nem do duelo; quem responde ao acaso engana o duelo às vezes, e a final, quase nunca."""
     rng = random.Random(2026)
     runs, finals, delivered = 2000, 0, 0
 
@@ -422,9 +477,10 @@ def test_juiz_sem_informacao_so_entrega_o_que_a_sorte_permite(judge):
             finals += 1
             delivered += proof.confirm(best).approved
 
-    assert finals > 0.99 * runs  # só os duelos deixariam passar quase sempre
     if judge == "always A":
-        assert delivered == 0
-    else:  # limite teórico: (1/4)^3 = 1/64 = 1,56%; 3 desvios-padrão de folga
-        limit = runs / 64
-        assert abs(delivered - limit) < 3 * (limit * (1 - 1 / 64)) ** 0.5
+        assert finals == 0
+        return
+    # Em teoria, cada ataque vale 1/4: vencer 2 ou 3 de 3 dá 10/64, e alguma das 8 consegue em 74% das vezes.
+    # A final aprova (1/4)^3 = 1/64. Nos dois casos, 3 desvios-padrão de folga.
+    for found, total, chance in [(finals, runs, 1 - (54 / 64) ** 8), (delivered, finals, 1 / 64)]:
+        assert abs(found - total * chance) < 3 * (total * chance * (1 - chance)) ** 0.5

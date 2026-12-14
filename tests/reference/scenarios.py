@@ -152,7 +152,7 @@ def _call(action):
     """Uma ação da tela no meio da otimização."""
 
     def build(client):
-        return Model([ENGLISH + LUCKY, ENGLISH + BETTER], events={("juiz", 3): lambda: action(client)})
+        return Model([ENGLISH + LUCKY, ENGLISH + BETTER], events={("juiz", 5): lambda: action(client)})
 
     return build
 
@@ -222,17 +222,17 @@ APP = [
     Case("falha_nas_ideias", say(BETTER, events=fail("todas", kind="ideias")), config=SERIAL),
     Case("falha_nas_reescritas", say(BETTER, events=fail("todas", kind="reescrita"))),
     Case("falha_no_juiz", say(BETTER, events=fail(*range(1, 9), kind="juiz"))),
-    Case("falha_em_parte", say(LUCKY, BETTER, events=fail(*range(3, 400, 7)))),
-    Case("muitos_pedidos", lambda c: say(BETTER, events=fail(*range(2, 400, 6), error=rate_limit()))(c)),
+    Case("falha_em_parte", say(LUCKY, BETTER, events=fail(*range(3, 400, 9)))),
+    Case("muitos_pedidos", lambda c: say(BETTER, events=fail(*range(2, 400, 7), error=rate_limit()))(c)),
     Case("resposta_sem_formato", say(LUCKY, BETTER, events=fail(*range(1, 400, 5), error="sem formato"))),
-    Case("modelo_não_responde", say(BETTER, events=fail(*range(4, 400, 9), error=Hang("sem resposta")))),
+    Case("modelo_não_responde", say(BETTER, events=fail(*range(4, 400, 11), error=Hang("sem resposta")))),
     Case("nunca_responde", say(BETTER, events=fail(*range(1, 999), error=Hang("sem resposta")))),
     Case("sem_tempo", say(LUCKY, BETTER, cost=19.0), config={"MCTS_TOTAL_TIMEOUT_S": 150}),
     Case("tempo_curto_na_final", say(BETTER, cost=9.0), config=SERIAL | {"MCTS_TOTAL_TIMEOUT_S": 260}),
     Case("interrompida", _call(_stop)),
     Case("interrompida_antes_da_busca", _stop_at("pedidos", 1, BETTER), config=SERIAL),
-    Case("interrompida_com_resultado", _stop_at("juiz", 5, BETTER, WORSE), config=SERIAL),
-    Case("interrompida_na_prova_final", _stop_at("juiz", 9, BETTER), config=SERIAL),
+    Case("interrompida_com_resultado", _stop_at("juiz", 8, BETTER, WORSE), config=SERIAL),
+    Case("interrompida_na_prova_final", _stop_at("juiz", 12, BETTER), config=SERIAL),
     Case("apagada_no_meio", _call(_delete)),
     Case("segunda_otimização", _call(_second_job)),
     Case("sem_modelo", say(BETTER), config={"MODEL_NAME": "", "API_KEY": ""}),

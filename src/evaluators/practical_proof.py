@@ -4,8 +4,9 @@ Usa duas versões da skill como instrução no mesmo pedido e mostra as resposta
 qual é qual. Empate e erro de chamada não são vitória.
 
 1. Duelo (``judge``): a cada rodada, cada desafiante responde aos ataques feitos contra a campeã e só
-   pode tomar o lugar dela se vencer 2 dos 3. Antes de gastar chamadas, tamanho e preservação (sem LLM)
-   barram a mais longa que 4 vezes a original, a traduzida e a que perdeu uma regra da original.
+   pode tomar o lugar dela se vencer 2 dos 3, cada um nas duas ordens de leitura. Antes de gastar
+   chamadas, tamanho e preservação (sem LLM) barram a mais longa que 4 vezes a original, a traduzida e a
+   que perdeu uma regra da original.
 2. Prova final (``confirm``): só a última campeã, contra a original, em 3 pedidos criados antes da busca
    e que ninguém viu, com cada par de respostas julgado nas duas ordens. Precisa vencer tudo. São muitos
    duelos, então alguém vence por sorte; é esta prova que segura a sorte.
@@ -13,7 +14,6 @@ qual é qual. Empate e erro de chamada não são vitória.
 
 import random
 import threading
-import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import Future
@@ -24,6 +24,7 @@ from src.domain.agent_interfaces import IProvaPratica
 from src.evaluators.preservation import check_preservation
 from src.experience_store import hash_instruction
 from src.utils.fresh_answers import fresh_answers
+from src.utils.pause import pause
 
 REQUESTS = 3  # em cada duelo e na prova final
 WINS_NEEDED = 2  # no duelo; a prova final exige todos
@@ -240,7 +241,7 @@ class PracticalProof:
         duels = []
         for request, future in futures:
             try:
-                duels.append(self._wait(future, calls=3))
+                duels.append(self._wait(future, calls=5))  # a resposta e até 4 comparações
             except Exception as e:
                 duels.append(Duel(request, _ERROR, str(e)[:200] or type(e).__name__))
         count = Counter(duel.outcome for duel in duels)
@@ -259,18 +260,27 @@ class PracticalProof:
         return "erro" if verdict.undecided else "prova", verdict
 
     def _compare_on(self, candidate: str, request: str, champion_answer: str) -> Duel:
-        """Vence quem responde melhor que a campeã sem perder para a original.
+        """Vence quem responde melhor que a campeã nas duas ordens de leitura, sem perder para a original em nenhuma.
 
-        Sem a original, a busca se afastaria dela: cada campeã só um pouco diferente da anterior, e a última, pior."""
+        Com uma ordem só, trocar de campeã era quase um sorteio. Sem a original, a busca se afastaria dela: cada
+        campeã só um pouco diferente da anterior, e a última, pior."""
         answer = self._answer(candidate, request)
-        duel = self._duel(request, champion_answer, answer, self._rng.random() < 0.5)
+        new_is_a = self._rng.random() < 0.5
+        first = self._duel(request, champion_answer, answer, new_is_a)
+        if not first.won:
+            return first
+        second = self._duel(request, champion_answer, answer, not new_is_a)
+        if not second.won:
+            why = f"Venceu em uma ordem de leitura, mas {second.outcome} na outra: {second.why}"
+            return replace(second, outcome=_TIE, why=why)
         original_answer = self._original_answers[request]
-        if not duel.won or original_answer == champion_answer:
-            return duel
-        against_original = self._duel(request, original_answer, answer, self._rng.random() < 0.5)
-        if against_original.outcome != _LOSS:
-            return duel
-        return replace(against_original, why=f"Superou a campeã, mas a original é melhor: {against_original.why}")
+        if original_answer == champion_answer:
+            return second
+        for side in (new_is_a, not new_is_a):
+            duel = self._duel(request, original_answer, answer, side)
+            if duel.outcome == _LOSS:
+                return replace(duel, why=f"Superou a campeã, mas perdeu para a original: {duel.why}")
+        return second
 
     def _duel(self, request: str, old_answer: str, new_answer: str, new_is_a: bool) -> Duel:
         if new_answer.strip() == old_answer.strip():
@@ -311,7 +321,7 @@ class PracticalProof:
                         raise
             if len(results) == len(calls):
                 break
-            time.sleep(self._time_left(RETRY_PAUSE_S))
+            pause(RETRY_PAUSE_S, self._time_left)
         return [results[i] for i in range(len(calls))]
 
     def _wait(self, future: Future, calls: int = 1) -> Any:
