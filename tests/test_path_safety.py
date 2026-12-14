@@ -26,7 +26,7 @@ def _encoded(path) -> str:
 # ── Tela ─────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name", ["index.html", "package.json", "vitest.config.js"])
+@pytest.mark.parametrize("name", ["index.html", "package.json", "assets/index.css", "src/index.js"])
 def test_frontend_file_is_served(name):
     assert client.get(f"/{name}").content == (FRONTEND / name).read_bytes()
 
@@ -56,6 +56,15 @@ def test_path_outside_frontend_is_refused_before_the_disk(monkeypatch, path):
     monkeypatch.setattr(Path, "is_file", lambda self: touched.append(self))
     client.get(f"/{_encoded(path)}")
     assert all(Path(os.path.abspath(p)).is_relative_to(FRONTEND) for p in touched), touched
+
+
+@pytest.mark.parametrize("folder", ["assets", "src"])
+@pytest.mark.parametrize("path", ["Z:/x", "Z:\\x", "..\\..\\x", "x/..\\..\\..\\x", *NETWORK])
+def test_path_outside_a_static_folder_is_refused_before_the_disk(monkeypatch, folder, path):
+    touched = []
+    monkeypatch.setattr(os.path, "realpath", lambda p, **_: touched.append(p) or os.path.abspath(p))
+    assert client.get(f"/{folder}/{quote(path)}").status_code == 404
+    assert all(Path(os.path.abspath(p)).is_relative_to(FRONTEND / folder) for p in touched), touched
 
 
 # ── Jobs ─────────────────────────────────────────────────────────────────────

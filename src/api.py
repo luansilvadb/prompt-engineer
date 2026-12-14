@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -42,11 +43,21 @@ else:
 
 frontend_dir = base_dir / "frontend"
 
+
+class _StaticFiles(StaticFiles):
+    """O original segue o caminho no disco e só depois confere a pasta. Aqui a pasta é conferida antes, só no texto."""
+
+    def lookup_path(self, path: str):
+        if not Path(os.path.abspath(os.path.join(self.directory, path))).is_relative_to(self.directory):
+            return "", None
+        return super().lookup_path(path)
+
+
 if (frontend_dir / "assets").exists():
-    app.mount("/assets", StaticFiles(directory=str(frontend_dir / "assets")), name="assets")
+    app.mount("/assets", _StaticFiles(directory=str(frontend_dir / "assets")), name="assets")
 
 if (frontend_dir / "src").exists():
-    app.mount("/src", StaticFiles(directory=str(frontend_dir / "src")), name="src")
+    app.mount("/src", _StaticFiles(directory=str(frontend_dir / "src")), name="src")
 
 # ── Routers ───────────────────────────────────────────────────────────────────
 app.include_router(jobs.router)
