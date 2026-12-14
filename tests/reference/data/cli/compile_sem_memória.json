@@ -1,8 +1,0 @@
-{
-"acontece": [
-["tela", "@1c7e9e2d90b143c4"]
-],
-"arquivos": {
-"src/outputs/experiences/experiences.db": {"esquema": ["@faebc923480e6678", "CREATE INDEX idx_delta ON experiences(delta_reward)", "CREATE INDEX idx_skill_hash ON experiences(skill_hash)", "CREATE INDEX idx_strategy ON experiences(mutation_strategy)", "CREATE INDEX idx_timestamp ON experiences(timestamp)", "CREATE TABLE sqlite_sequence(name,seq)"], "linhas": []}
-}
-}

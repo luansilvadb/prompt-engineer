@@ -1,11 +1,8 @@
-"""Contas de nota: a composição das seis dimensões e o crédito pela melhoria."""
-
-from itertools import product
+"""Contas de nota: a composição das seis dimensões."""
 
 NAMES = ("clareza", "formatacao", "robustez", "densidade_informacional", "acionabilidade", "anti_fragilidade")
 GRADES = [(80,) * 6, (0,) * 6, (100,) * 6, (90, 10, 55.5, 70, 33, 99), (1, 2, 3, 4, 5, 6), ("75", 60, 60, 60, 60, 60)]
 BAD_GRADES = [(101, 1, 1, 1, 1, 1), (-1, 1, 1, 1, 1, 1), ("alta", 1, 1, 1, 1, 1), (None, 1, 1, 1, 1, 1)]
-REWARDS = [0.0, 0.2, 0.333, 0.5, 2 / 3, 0.9, 1.0]
 
 
 def _grade(values):
@@ -23,9 +20,7 @@ def _try(call):
 
 
 def current():
-    """O que a busca, o histórico e a vigia do juiz usam."""
-    from src.signatures import calcular_composite, calcular_delta_reward
+    """O que a vigia do juiz usa."""
+    from src.signatures import calcular_composite
 
-    composite = [_try(lambda g=g: calcular_composite(_grade(g))) for g in GRADES + BAD_GRADES]
-    delta = [calcular_delta_reward(new, old) for new, old in product(REWARDS, REWARDS)]
-    return {"composta": composite, "melhoria": delta}
+    return {"composta": [_try(lambda g=g: calcular_composite(_grade(g))) for g in GRADES + BAD_GRADES]}

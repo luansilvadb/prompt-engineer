@@ -96,8 +96,8 @@ def _run_watch(skill_file: Path, skill_text: str) -> None:
     container = get_container()
 
     state = {
-        "iteration": 0, "max_iterations": container.get_config().max_iterations,
-        "best_reward": 0.0, "last_reward": 0.0, "node_count": 0,
+        "round": 0, "max_seconds": container.get_config().total_timeout_s,
+        "best_reward": 0.0, "last_reward": 0.0, "nodes": set(),
         "llm_calls": 0, "elapsed": 0.0, "status": "running",
         "latest_log": "", "lock": threading.Lock(), "done": threading.Event(),
     }
@@ -105,23 +105,26 @@ def _run_watch(skill_file: Path, skill_text: str) -> None:
     def update_state(msg: str) -> None:
         with state["lock"]:
             state["latest_log"] = msg
-            if m := re.search(r"Iteração MCTS (\d+)/(\d+)", msg):
-                state["iteration"], state["max_iterations"] = int(m.group(1)), int(m.group(2))
-            if m := re.search(r"Recompensa obtida: ([\d.]+)", msg):
-                r = float(m.group(1))
-                state["last_reward"] = r
-                if r > state["best_reward"]:
-                    state["best_reward"] = r
-            if m := re.search(r"(\d+) nós únicos", msg):
-                state["node_count"] = int(m.group(1))
-            if m := re.search(r"(\d+) chamadas LLM", msg):
-                state["llm_calls"] += int(m.group(1))
+            if m := re.search(r"Rodada (\d+) \(", msg):
+                state["round"] = int(m.group(1))
             if "OTIMIZAÇÃO CONCLUÍDA" in msg:
                 state["status"] = "completed"
             elif "INTERROMPIDA" in msg:
                 state["status"] = "cancelled"
 
-    emitter = JobEventEmitter(emit_log=update_state, emit_error=update_state)
+    def count_node(node: dict) -> None:
+        with state["lock"]:
+            state["nodes"].add(node["id"])
+            state["last_reward"] = node["score"]
+            state["best_reward"] = max(state["best_reward"], node["score"])
+
+    def count_calls(cost: dict) -> None:
+        with state["lock"]:
+            state["llm_calls"] += cost["llm_calls"]
+
+    emitter = JobEventEmitter(
+        emit_log=update_state, emit_error=update_state, emit_node=count_node, emit_cost=count_calls
+    )
     result_holder: dict = {"instruction": None, "error": None}
 
     def run_optimization() -> None:
@@ -141,12 +144,12 @@ def _run_watch(skill_file: Path, skill_text: str) -> None:
     try:
         while not state["done"].is_set():
             with state["lock"]:
-                it, total = state["iteration"], state["max_iterations"]
+                round_number, limit = state["round"], state["max_seconds"]
                 best, last = state["best_reward"], state["last_reward"]
-                nodes, calls = state["node_count"], state["llm_calls"]
+                nodes, calls = len(state["nodes"]), state["llm_calls"]
                 elapsed = time_mod.time() - start_time
 
-            _render_dashboard(skill_file.name, it, total, best, last, nodes, calls, elapsed,
+            _render_dashboard(skill_file.name, round_number, limit, best, last, nodes, calls, elapsed,
                               state.get("latest_log", ""))
             time_mod.sleep(1.0)
     except KeyboardInterrupt:
@@ -163,18 +166,18 @@ def _run_watch(skill_file: Path, skill_text: str) -> None:
         _display_diff_and_prompt(skill_text, melhor, skill_file)
 
 
-def _render_dashboard(skill_name: str, it: int, total: int, best: float, last: float,
+def _render_dashboard(skill_name: str, round_number: int, limit: int, best: float, last: float,
                       nodes: int, calls: int, elapsed: float, latest_log: str) -> None:
     """Renderiza o dashboard interativo no terminal."""
     sys.stdout.write("\033[2J\033[H")
     sys.stdout.write(f"  SKILL OPTIMIZER — {skill_name}\n")
     sys.stdout.write(f"  {'=' * 56}\n\n")
-    pct = min(100, int((it / max(1, total)) * 100))
+    pct = min(100, int(elapsed / limit * 100))
     bar = "█" * int(40 * pct / 100) + "░" * (40 - int(40 * pct / 100))
-    sys.stdout.write(f"  Iteração:  [{bar}] {pct}%  ({it}/{total})\n\n")
+    sys.stdout.write(f"  Tempo:  [{bar}] {pct}%  (rodada {round_number}, até {limit / 60:g} min)\n\n")
     sys.stdout.write(f"  Melhor Recompensa:  {best:.3f}\n")
     sys.stdout.write(f"  Última Recompensa:  {last:.3f}\n")
-    sys.stdout.write(f"  Nós na Árvore:      {nodes}\n")
+    sys.stdout.write(f"  Versões Testadas:   {nodes}\n")
     sys.stdout.write(f"  Chamadas LLM:       {calls}\n")
     sys.stdout.write(f"  Tempo Decorrido:    {elapsed:.0f}s\n")
     if latest_log:
@@ -187,18 +190,12 @@ def main():
     parser = argparse.ArgumentParser(description="Otimizador de Skills CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    for name, help_text in [("check", "Audita e otimiza uma skill via MCTS RL"),
+    for name, help_text in [("check", "Evolui uma skill por ataque e defesa"),
                              ("audit", "Audita o contexto de uma skill nos 7 critérios empíricos"),
-                             ("compile", "Compila os agentes usando DSPy Optimizers com memórias passadas"),
                              ("watch", "Otimiza uma skill com dashboard interativo no terminal")]:
-        subparsers.add_parser(name, help=help_text).add_argument("skill_path", type=str, nargs="?" if name == "compile" else None, help="Caminho para o arquivo da skill (.md)")
+        subparsers.add_parser(name, help=help_text).add_argument("skill_path", type=str, help="Caminho para o arquivo da skill (.md)")
 
     args = parser.parse_args()
-
-    if args.command == "compile":
-        from scripts.compile_dspy import compile_agents
-        compile_agents()
-        return
 
     skill_file, skill_text = _load_skill(args.skill_path)
 

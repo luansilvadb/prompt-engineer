@@ -1,18 +1,18 @@
 import dspy
 
 from src.infrastructure.dspy_impl import (
+    AtacanteSignature,
     AvaliadorModoBSignature,
-    SelfReflectiveAgentSignature,
-    StrategyDiscovererSignature,
+    EvolucaoSignature,
+    InventorSignature,
 )
 
 
 def test_dspy_signatures_structure():
-    # Verifica que as assinaturas do DSPy herdam de dspy.Signature e possuem os campos esperados
-    assert issubclass(AvaliadorModoBSignature, dspy.Signature)
-    assert issubclass(StrategyDiscovererSignature, dspy.Signature)
-    assert issubclass(SelfReflectiveAgentSignature, dspy.Signature)
-    
+    # Quem ataca, quem inventa e quem escreve recebe o pedido do usuário
+    for signature in (AtacanteSignature, InventorSignature, EvolucaoSignature):
+        assert 'o_que_melhorar' in signature.input_fields
+
     # AvaliadorModoBSignature
     fields = AvaliadorModoBSignature.fields
     assert 'skill_original' in fields

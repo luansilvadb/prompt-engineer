@@ -94,12 +94,11 @@ class Model:
     exceção para levantar, um texto para devolver no lugar da resposta ou uma função para rodar antes dela.
     ``cost``: segundos por chamada, um número ou um por tipo."""
 
-    def __init__(self, versions=(), events=None, cost=2.0, requests=None, names=("Foco",), rigor=None, noisy=False):
+    def __init__(self, versions=(), events=None, cost=2.0, requests=None, rigor=None, noisy=False):
         self._versions = versions
         self._events = events or {}
         self._cost = cost
         self._requests = requests or (lambda n, amount: [f"Grill me about plan {i}." for i in range(amount)])
-        self._names = names
         self._rigor = rigor or (lambda original, new: (True, 80.0, []))
         self._noisy = noisy
         self._count = {}
@@ -128,15 +127,16 @@ class Model:
         current = field(user, "instrucao_anterior")
         versions = self._versions
         version = versions(current, number) if callable(versions) else versions[min(number, len(versions) - 1)]
-        fields = {"reasoning": "r"} if "reasoning" in system else {}
-        fields["critica"] = f"crítica {number}"
-        if "raciocinio_estruturado" in system:
-            fields["raciocinio_estruturado"] = "premissas: a | deducoes: b | conclusao: c" if number % 5 else "nada"
-        return answer(system, **fields, nova_instrucao=version)
+        return answer(system, critica=f"crítica {number}", nova_instrucao=version)
 
-    def _descoberta(self, system, user, number):
-        name = self._names[number % len(self._names)]
-        return answer(system, reasoning="r", nome_estrategia=name, prompt_estrategia=f"Seja focado ({number}).")
+    def _ataques(self, system, user, number):
+        attacks = [f"Round {number + 1}: grill me about design {i}." for i in range(int(field(user, "quantidade")))]
+        return answer(system, pontos_fracos="Pergunta demais.", ataques=json.dumps(attacks, ensure_ascii=False))
+
+    def _ideias(self, system, user, number):
+        amount = int(field(user, "quantidade"))
+        ideas = [f"Ideia {number + 1}.{i + 1} (xadrez): calcule a resposta do usuário." for i in range(amount)]
+        return answer(system, diagnostico="Falta foco.", ideias=json.dumps(ideas, ensure_ascii=False))
 
     def _skill(self, skill, request, _number):
         if self._noisy:
@@ -144,15 +144,17 @@ class Model:
             return f"{request} Entendi." + " E então?" * max(1, 4 - useful + _luck(skill, request) % 3)
         if "very long summary" in skill:
             return f"{request} " * 20 + "Who owns it? When does it ship? What if it fails?"
-        misses = "plan 2" if "riskiest" in skill else "plan 3" if "Keep every message short" in skill else ""
-        if "exactly one question mark" in skill or (misses and misses not in request):
+        # A quase boa perde um dos 3 ataques; a que teve sorte na busca perde também um pedido da prova final.
+        misses = ["design 2"] if "riskiest" in skill else ["design 1", "plan 2"] if "every message short" in skill else []
+        if "exactly one question mark" in skill or (misses and not any(miss in request for miss in misses)):
             return f"{request} Who owns the rollout? I recommend the platform team."
         return f"{request} Who owns the rollout? When does it ship? I recommend the platform team, in May."
 
     def _juiz(self, system, user, _number):
         a, b = (field(user, f"resposta_{side}").count("?") for side in "ab")
         winner = "empate" if a == b else "A" if a < b else "B"
-        return answer(system, motivo="Uma pergunta por vez.", vencedora=winner)
+        missing = "" if winner == "empate" else "Nenhuma disse como medir o resultado."
+        return answer(system, motivo="Uma pergunta por vez.", vencedora=winner, falha=missing)
 
     def _nota(self, system, user):
         kept, grade, flaws = self._rigor(field(user, "skill_original"), field(user, "skill_otimizada"))
@@ -194,7 +196,7 @@ EDITS = [
     (1, lambda text, rng: text),
     (1, lambda text, rng: rng.choice(["", "curto", "  "])),
     (1, lambda text, rng: TRANSLATED),
-    (1, lambda text, rng: text + PATIENT * 40),
+    (1, lambda text, rng: text + PATIENT * 80),
     (1, lambda text, rng: re.sub(r"\d+", lambda m: str(int(m[0]) + 1), text) + "\nOk.\n"),
     (1, lambda text, rng: re.sub(r"\b(Do not|Não|Nunca) ", "", text)),
 ]
@@ -219,28 +221,14 @@ def drawn(seed):
     ]
     share = rng.choice([0.0, 0.01, 0.04])
     events = {n: rng.choice(failures) for n in range(1, 900) if rng.random() < share}
-    return Model(
-        rewrite,
-        events,
-        cost=rng.choice([0.7, 2.0, 5.0, 11.0]),
-        names=("Foco", "Tom de voz", "Foco", "Passo a passo", ""),
-        noisy=True,
-    )
+    return Model(rewrite, events, cost=rng.choice([0.7, 2.0, 5.0, 11.0]), noisy=True)
 
 
 def drawn_config(seed):
     rng = random.Random(f"config {seed}")
     return {
         "MCTS_NUM_THREADS": rng.choice([1, 2, 4]),
-        "MCTS_MAX_ITERATIONS": rng.choice([3, 6, 10, 16]),
-        "MCTS_SELECTION_POLICY": rng.choice(["puct", "ucb1_tuned", "ucb1"]),
-        "MCTS_COMPOSITION_PROBABILITY": rng.choice([0.0, 0.3, 0.9]),
-        "MCTS_COMPOSITION_MAX_STRATEGIES": rng.choice([2, 3, 4]),
-        "MCTS_ROOT_MEDIAN_SAMPLES": rng.choice([1, 1, 3]),
-        "MCTS_MAX_DEPTH": rng.choice([1, 2, 20]),
+        "MCTS_MAX_ITERATIONS": rng.choice([1, 3, 6, 10]),
         "MCTS_TOTAL_TIMEOUT_S": rng.choice([150, 600, 3600]),
-        "MCTS_ITERATION_TIMEOUT_S": rng.choice([60, 300]),
-        "MCTS_ITERATION_LLM_CALL_LIMIT": rng.choice([10, 50]),
         "MCTS_LLM_TIMEOUT": rng.choice([8, 60]),
-        "MCTS_PROGRESSIVE_C": rng.choice([1.0, 2.0]),
     }

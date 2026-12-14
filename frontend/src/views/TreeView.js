@@ -95,7 +95,7 @@ export class TreeView {
         el.modalNodeId.textContent = node.id;
         el.modalNodeScore.textContent = `${(node.score * 100).toFixed(1)}%`;
         el.modalNodeVisits.textContent = node.visits;
-        el.modalNodeCritica.textContent = node.critica || 'Sem crítica/feedback para a raiz.';
+        el.modalNodeCritica.textContent = [node.critica, node.feedback].filter(Boolean).join('\n\n') || '-';
         el.modalNodeInstruction.textContent = node.instruction;
 
         el.nodeModal.classList.add('active');
@@ -110,8 +110,7 @@ export class TreeView {
             const { node, nodeCount } = e.detail;
             el.mctsNodeCount.textContent = nodeCount;
             if (el.mctsDagHits) {
-                const dagHits = Object.values(this.vm.mctsNodes).filter(n => n.visits > 1 && n.parent_id).length;
-                el.mctsDagHits.textContent = dagHits;
+                el.mctsDagHits.textContent = this.vm.getStats().dagHits;
             }
             this.addNodeDOM(node);
         });

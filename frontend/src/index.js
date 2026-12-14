@@ -28,6 +28,7 @@ const historyView = new HistoryView(historyVm);
 let activeEventSource = null;
 let currentJobId = null;
 let stateOriginalSkill = '';
+let stateImprovement = ''; // o que o usuário quis melhorar nela
 let stateOptimizedSkill = '';
 
 // ── Mensagem inicial no console ─────────────────────────────────────────────
@@ -221,7 +222,7 @@ historyVm.addEventListener('jobDetailsLoaded', (e) => {
         },
     }));
 
-    // 2. Restaurar Árvore MCTS
+    // 2. Restaurar a árvore
     treeVm.clearTree();
     if (job.mcts_nodes && Array.isArray(job.mcts_nodes)) {
         job.mcts_nodes.forEach(n => treeVm.addNode(n));
@@ -238,6 +239,8 @@ historyVm.addEventListener('jobDetailsLoaded', (e) => {
     // 4. Restaurar inputs visuais e painéis
     stateOriginalSkill = job.original_skill || '';
     el.originalSkillInput.value = stateOriginalSkill;
+    stateImprovement = job.regras_adicionais || '';
+    el.improveInput.value = stateImprovement;
 
     el.welcomePanel.style.display = 'none';
     el.progressPanel.style.display = 'flex';
@@ -290,7 +293,20 @@ historyVm.addEventListener('jobDetailsLoaded', (e) => {
     updateStatus(job.status, job.status === 'completed' ? 'Concluído' : job.status);
 });
 
-// ── Iniciar Otimização MCTS ─────────────────────────────────────────────────
+// ── Trocar de skill ─────────────────────────────────────────────────────────
+const skillName = (skill) => (skill.match(/^name:.*/m) ?? skill.match(/\S.*/))?.[0].trim();
+
+// O pedido de melhoria era para a skill anterior. O que foi digitado depois dela fica. Só colar troca de skill:
+// quem digita está editando a mesma, até quando muda o nome ou a primeira linha.
+el.originalSkillInput.addEventListener('input', (event) => {
+    const pasted = ['insertFromPaste', 'insertFromDrop'].includes(event.inputType);
+    const anotherSkill = skillName(el.originalSkillInput.value) !== skillName(stateOriginalSkill);
+    if (pasted && anotherSkill && el.improveInput.value.trim() === stateImprovement.trim()) {
+        el.improveInput.value = '';
+    }
+});
+
+// ── Iniciar Otimização ──────────────────────────────────────────────────────
 el.btnStartOpt.addEventListener('click', async () => {
     if (el.btnStartOpt.disabled) return;
 
@@ -305,8 +321,10 @@ el.btnStartOpt.addEventListener('click', async () => {
     setUIRunning(true);
     updateStatus('running', 'Iniciando...');
 
+    stateImprovement = el.improveInput.value.trim();
     const payload = {
         skillOriginal: skill,
+        regrasAdicionais: stateImprovement ? [stateImprovement] : null,
         modelName: configVm.modelName || null,
         modelPrefix: configVm.modelPrefix || null,
         apiBase: configVm.apiBase || null,
@@ -329,7 +347,7 @@ el.btnStartOpt.addEventListener('click', async () => {
         const data = await res.json();
         currentJobId = data.job_id;
 
-        showToast('Otimização MCTS iniciada!', 'success');
+        showToast('Otimização iniciada!', 'success');
 
         activeEventSource = connectSSE(
             currentJobId,

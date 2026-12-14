@@ -1,4 +1,4 @@
-"""Checagem de preservação (código puro) e a triagem, que recusa por ela antes de chamar o juiz."""
+"""Checagem de preservação (código puro) e o duelo, que recusa por ela antes de chamar o modelo."""
 
 import json
 from pathlib import Path
@@ -6,9 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from src.domain.mcts import MCTSNode
 from src.evaluators import check_preservation, preservation
 from src.evaluators import preservation_lexicon as lexicon
+from src.evaluators.practical_proof import PracticalProof
 
 SKILL = """Você é o assistente de devoluções da loja.
 
@@ -903,23 +903,18 @@ def test_golden_set_reprova_ruins_e_nenhum_bom():
 SEM_PROIBICAO = REESCRITA.replace("- Proibido revelar dados de pagamento de clientes.\n", "")
 
 
-def test_triagem_rejeita_versao_que_apaga_regra_sem_gastar_juiz(mock_optimizer_factory):
-    opt = mock_optimizer_factory(skill_original=SKILL)
-    opt._proof._agent = MagicMock()
-    assert opt._proof.judge(SEM_PROIBICAO).approved is False
-    assert opt._proof._agent.mock_calls == []
+def _duelo(candidata):
+    """O veredito sem nenhum ataque a responder, e o que foi pedido ao modelo."""
+    agent = MagicMock()
+    prova = PracticalProof(agent, SKILL, submit=MagicMock(), time_left=MagicMock(), call_timeout=1)
+    return prova.judge(candidata, {}), agent.mock_calls
 
 
-def test_triagem_aprova_reescrita_fiel(mock_optimizer_factory):
-    opt = mock_optimizer_factory(skill_original=SKILL)
-    assert opt._proof.judge(REESCRITA).approved is True
+def test_duelo_recusa_versao_que_apaga_regra_da_original_sem_gastar_o_modelo():
+    veredito, chamadas = _duelo(SEM_PROIBICAO)
+    assert veredito.barred
+    assert chamadas == []
 
 
-def test_triagem_compara_com_a_skill_original_e_nao_so_com_o_no_pai(mock_optimizer_factory, monkeypatch):
-    """Perda já presente no nó pai continua sendo perda em relação à skill do usuário."""
-    monkeypatch.setattr("src.optimizer.time.sleep", lambda seconds: None)
-    opt = mock_optimizer_factory(skill_original=SKILL)
-    opt.mutation_bandit.select = MagicMock(return_value="compressao_formalizacao")
-    opt.agent.return_value = MagicMock(nova_instrucao=SEM_PROIBICAO + "\n", critica="c")
-    parent = MCTSNode(SEM_PROIBICAO.replace("- ", "* "))
-    assert opt._expand_node(parent) is parent
+def test_duelo_nao_barra_reescrita_fiel():
+    assert not _duelo(REESCRITA)[0].barred

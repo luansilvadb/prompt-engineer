@@ -14,26 +14,9 @@ from src.config import (
     get_drift_thresholds,
     setup,
 )
-from src.domain.config import load_mcts_config
+from src.domain.config import MCTSConfig, load_mcts_config
 from src.infrastructure.dspy_impl import JudgeModule, ask_judge
 from src.utils.fresh_answers import fresh_answers
-
-
-def test_cognitivo_config_defaults(monkeypatch):
-    # Sobrescreve com os defaults hardcoded do sistema (evita que .env interfira)
-    monkeypatch.setenv('MCTS_COGNITIVO_PRIOR_COUNT', '1')
-    monkeypatch.setenv('MCTS_COGNITIVO_PRIOR_MEAN_DELTA', '0.05')
-    cfg = load_mcts_config()
-    assert cfg.cognitivo_prior_count == 1
-    assert cfg.cognitivo_prior_mean_delta == 0.05
-
-
-def test_cognitivo_config_override(monkeypatch):
-    monkeypatch.setenv('MCTS_COGNITIVO_PRIOR_COUNT', '6')
-    monkeypatch.setenv('MCTS_COGNITIVO_PRIOR_MEAN_DELTA', '0.1')
-    cfg = load_mcts_config()
-    assert cfg.cognitivo_prior_count == 6
-    assert cfg.cognitivo_prior_mean_delta == 0.1
 
 
 def test_resolve_api_key_explicit_arg_takes_priority(monkeypatch):
@@ -106,7 +89,7 @@ def test_apply_model_quirks_non_gemma_gets_default_timeout():
     _apply_model_quirks('gpt-4o', kwargs)
     assert 'extra_body' not in kwargs
     assert 'max_tokens' not in kwargs
-    assert kwargs['timeout'] == 90
+    assert kwargs['timeout'] == 120
 
 
 def test_setup_normal_model_configures_dspy(monkeypatch):
@@ -210,43 +193,19 @@ def setup_dspy_mocks(configure_side_effect=None):
         }
 
 
-# ── SubTask 6.5: MCTSConfig rejeitando valores inválidos ──────────────────────
+def test_ajustes_da_evolucao_vem_do_ambiente_e_o_resto_fica_no_padrao(monkeypatch):
+    monkeypatch.setattr('src.domain.config.load_dotenv', lambda: None)
+    for nome in ('MAX_ITERATIONS', 'NUM_THREADS', 'LLM_TIMEOUT'):
+        monkeypatch.delenv(f'MCTS_{nome}', raising=False)
+    monkeypatch.setenv('MCTS_TOTAL_TIMEOUT_S', '300')
+    assert load_mcts_config() == MCTSConfig(total_timeout_s=300)
+    assert MCTSConfig().total_timeout_s == 30 * 60
 
-import pytest
 
-from src.domain.config import MCTSConfig
-
-
-class TestMCTSConfigValidation:
-    """Testes de validação para os novos campos do MCTSConfig."""
-
-    def test_config_rejects_invalid_composition_max_strategies(self):
-        """composition_max_strategies < 2 deve levantar ValueError."""
-        with pytest.raises(ValueError, match="composition_max_strategies must be at least 2"):
-            MCTSConfig(composition_max_strategies=1)
-
-    def test_config_rejects_invalid_composition_max_strategies_zero(self):
-        """composition_max_strategies = 0 deve levantar ValueError."""
-        with pytest.raises(ValueError, match="composition_max_strategies must be at least 2"):
-            MCTSConfig(composition_max_strategies=0)
-
-    def test_config_rejects_invalid_composition_probability_negative(self):
-        """composition_probability < 0 deve levantar ValueError."""
-        with pytest.raises(ValueError, match="composition_probability must be in"):
-            MCTSConfig(composition_probability=-0.1)
-
-    def test_config_rejects_invalid_composition_probability_over_one(self):
-        """composition_probability > 1 deve levantar ValueError."""
-        with pytest.raises(ValueError, match="composition_probability must be in"):
-            MCTSConfig(composition_probability=1.5)
-
-    def test_config_accepts_valid_boundary_values(self):
-        """Valores válidos nos limites devem ser aceitos."""
-        cfg = MCTSConfig(composition_max_strategies=2, composition_probability=0.0)
-        assert cfg.composition_max_strategies == 2
-        assert cfg.composition_probability == 0.0
-
-        # Testa defaults
-        cfg2 = MCTSConfig()
-        assert cfg2.composition_max_strategies == 3
-        assert cfg2.composition_probability == 0.3
+@pytest.mark.parametrize(
+    ('campo', 'minimo'), [('max_iterations', 1), ('num_threads', 1), ('llm_timeout', 1), ('total_timeout_s', 120)]
+)
+def test_ajuste_abaixo_do_minimo_e_recusado(campo, minimo):
+    assert getattr(MCTSConfig(**{campo: minimo}), campo) == minimo
+    with pytest.raises(ValueError, match=f'{campo} must be at least {minimo}'):
+        MCTSConfig(**{campo: minimo - 1})

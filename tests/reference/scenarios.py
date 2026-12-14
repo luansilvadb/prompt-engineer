@@ -5,7 +5,7 @@ import os
 import random
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from tests.reference import model as m
@@ -31,10 +31,9 @@ class Case:
     play: Callable = None
 
 
-def memory(
-    *rewards, skill=ENGLISH, strategies=("compressao_formalizacao", "reorganizacao_falha", "Compressão e Formalização")
-):
+def memory(*rewards, skill=ENGLISH):
     """Experiências antigas, no arquivo do formato antigo, que o app importa ao abrir."""
+    strategies = ("compressao_formalizacao", "reorganizacao_falha", "Compressão e Formalização")
     return tuple(
         {
             "skill_hash": f"hash{i}",
@@ -98,13 +97,11 @@ COMMANDS = [
     Case("check_modelo_fora_do_ar", say(BETTER, events=fail(*range(1, 999))), command=CHECK),
     Case("check_sem_arquivo", say(BETTER), command=("check", "nada.md")),
     Case("check_sem_modelo", say(BETTER), command=CHECK, config={"MODEL_NAME": "", "API_KEY": ""}),
-    Case("watch", say(LUCKY, BETTER), command=("watch", SKILL_FILE), answers=("y",), play=run_watch()),
+    Case("watch", say(WORSE, BETTER), command=("watch", SKILL_FILE), answers=("y",), play=run_watch()),
+    Case("watch_perde_na_prova_final", say(LUCKY), command=("watch", SKILL_FILE), play=run_watch()),
     Case("watch_interrompido", say(WORSE, BETTER), command=("watch", SKILL_FILE), play=run_watch(12)),
     Case("audit", say(BETTER), command=("audit", SKILL_FILE)),
     Case("audit_português", say(BETTER), skill=PORTUGUESE, command=("audit", SKILL_FILE)),
-    Case("compile_sem_memória", say(BETTER), command=("compile",)),
-    Case("compile_pouca_memória", say(BETTER), command=("compile",), memory=memory(0.9, 0.8, 0.4)),
-    Case("compile", say(BETTER), command=("compile",), memory=memory(0.9, 0.8, 0.95, 0.7, 0.3)),
     Case("sem_comando", say(BETTER), command=()),
 ]
 
@@ -155,7 +152,7 @@ def _call(action):
     """Uma ação da tela no meio da otimização."""
 
     def build(client):
-        return Model([ENGLISH + LUCKY, ENGLISH + BETTER], events={("juiz", 4): lambda: action(client)})
+        return Model([ENGLISH + LUCKY, ENGLISH + BETTER], events={("juiz", 5): lambda: action(client)})
 
     return build
 
@@ -175,44 +172,30 @@ def _stop(client):
     request(client, "POST", f"/api/stop/{running(client)}")
 
 
-def _stop_after_win(client):
-    return Model([ENGLISH + BETTER], events={("juiz", 9): lambda: _stop(client)})
+def _stop_at(kind, number, *versions):
+    """O usuário interrompe na chamada ``number`` desse tipo."""
+    return lambda client: Model([ENGLISH + v for v in versions], events={(kind, number): lambda: _stop(client)})
 
 
-def _discovering(_client):
-    names = ("Tom de voz", "", "Tom de voz", "Passo a passo")
-    return Model(lambda text, n: text + [WORSE, ALMOST, LUCKY[:-1] + WORSE, "\nOk.\n", LUCKY][n % 5], names=names)
+class _Ladder(Model):
+    """Cada frase nova deixa a resposta um pouco melhor: sempre há uma campeã nova."""
 
+    def __init__(self, **options):
+        super().__init__(lambda text, n: f"{text}Remember point {n}.\n", **options)
 
-def _failing_discovery(_client):
-    errors = [rate_limit(), Exception("O provedor falhou."), Hang("sem resposta"), "sem formato"]
-    events = {("descoberta", n): error for n, error in enumerate(errors, 1)}
-    return Model(lambda text, n: text + WORSE * (n + 1), events=events, names=("Tom de voz", "Ritmo"))
-
-
-def _growing(_client):
-    return Model(lambda text, n: f"{text}{ALMOST}Remember point {n}.\n")
+    def _skill(self, skill, request, _number):
+        return request + " E então?" * (60 - skill.count("Remember point"))
 
 
 def _in_sections(text, number):
     return f"## Raciocínio\nPor partes.\n\n## Regras\n{text}{BETTER if number else ''}\n\n## Conclusão\nPronto.\n"
 
 
-def _strict(_client):
-    def grade(original, new):
-        return len(new) > len(original), 90.0 if "question mark" in new else 40.0, ["vago"] if "short" in new else []
-
-    return Model([ENGLISH + LUCKY, ENGLISH + BETTER], rigor=grade)
-
-
 def _few_requests(_client):
-    return Model(
-        [ENGLISH + BETTER], requests=lambda n, amount: [f"Grill me about plan {i}." for i in range(amount - n)]
-    )
+    return Model([ENGLISH + BETTER], requests=lambda n, _: [f"Grill me about plan {i}." for i in range(n + 1)])
 
 
 SERIAL = {"MCTS_NUM_THREADS": 1}
-LONG = {"MCTS_MAX_ITERATIONS": 14, "MCTS_TOTAL_TIMEOUT_S": 7200}
 RULES = {"regrasAdicionais": ["Never mention the weather.", "Responda em até 3 frases."]}
 OTHER_MODEL = {"modelName": "outro", "modelPrefix": "openai", "apiBase": "http://127.0.0.1:1/v1", "apiKey": "outra"}
 
@@ -220,51 +203,41 @@ APP = [
     Case("aprovada", say(ALMOST, WORSE, BETTER), config=SERIAL),
     Case("aprovada_em_paralelo", say(ALMOST, WORSE, BETTER)),
     Case("recusada", say(WORSE), config=SERIAL),
-    Case("recusada_em_paralelo", say(WORSE, WORSE * 2, WORSE * 3), config=LONG),
-    Case("perde_na_prova_final", say(LUCKY), config=LONG),
-    Case("outra_vence_depois", say(ALMOST, ALMOST + WORSE, LUCKY), config=LONG | SERIAL),
+    Case("recusada_em_paralelo", say(WORSE, WORSE * 2, WORSE * 3)),
+    Case("perde_na_prova_final", say(LUCKY)),
+    Case("outra_vence_depois", say(WORSE, ALMOST, ALMOST + WORSE, BETTER), config=SERIAL),
+    Case("evolui_até_o_tempo_acabar", lambda _: _Ladder(cost=10.0), config=SERIAL),
+    Case("evolui_até_o_limite_de_rodadas", lambda _: _Ladder(), config={"MCTS_MAX_ITERATIONS": 3}),
     Case("traduzida", say(TRANSLATED, TRANSLATED + BETTER)),
-    Case("grande_demais", say(BETTER + PATIENT * 14, BETTER)),
-    Case("idêntica", say("", ALMOST, "\n", "", "", "\n", BETTER), config=LONG | SERIAL),
+    Case("grande_demais", say(BETTER + PATIENT * 60, BETTER)),
+    Case("idêntica", say("", ALMOST, "\n", "", "", "\n", BETTER), config=SERIAL),
     Case("vazia", say("---", "---"), config=SERIAL),
-    Case("português", lambda _: Model(_in_sections), skill=PORTUGUESE, config=LONG),
-    Case(
-        "português_com_memória", lambda _: Model(_in_sections), skill=PORTUGUESE, memory=memory(0.6, 0.9, 0.2, 0.7, 0.9)
-    ),
-    Case("descobertas", _discovering, config=LONG | {"MCTS_COMPOSITION_PROBABILITY": 0}),
-    Case("composições", _discovering, config=LONG | SERIAL | {"MCTS_COMPOSITION_PROBABILITY": 1}),
-    Case("descobertas_com_falhas", _failing_discovery, config=LONG | {"MCTS_COMPOSITION_PROBABILITY": 0}),
-    Case("descoberta_sem_proveito", say(""), config=LONG | SERIAL | {"MCTS_COMPOSITION_PROBABILITY": 0}),
+    Case("português", lambda _: Model(_in_sections), skill=PORTUGUESE),
     Case("regras_extras", say(LUCKY, BETTER), body=RULES),
-    Case("outro_modelo", say(LUCKY, BETTER), body=OTHER_MODEL | RULES, config=SERIAL),
-    Case("juiz_rigoroso", _strict, memory=memory(0.9, 0.95, 0.85)),
+    Case("outro_modelo", say(WORSE, BETTER), body=OTHER_MODEL | RULES, config=SERIAL),
     Case("poucos_pedidos", _few_requests),
-    Case("raiz_com_mediana", say(WORSE, BETTER), config=SERIAL | {"MCTS_ROOT_MEDIAN_SAMPLES": 3}),
-    Case("ucb1", _growing, config=LONG | {"MCTS_SELECTION_POLICY": "ucb1"}),
-    Case("ucb1_tuned", _growing, config=LONG | {"MCTS_SELECTION_POLICY": "ucb1_tuned"}),
-    Case("segue_depois_do_3_de_3", say(BETTER, WORSE), config=LONG | SERIAL),
-    Case("árvore_funda", _growing, config=LONG),
-    Case("árvore_rasa", _growing, config=LONG | {"MCTS_MAX_DEPTH": 1}),
-    Case("busca_longa", _growing, config=SERIAL | {"MCTS_MAX_ITERATIONS": 45, "MCTS_TOTAL_TIMEOUT_S": 99999}),
     Case("memória", say(WORSE, ALMOST, BETTER), memory=memory(*[0.9, 0.3, 0.65, 0.5, 0.82] * 5)),
     Case("modelo_falha", say(BETTER, events=fail(*range(1, 999))), config=SERIAL),
+    Case("falha_nos_ataques", say(BETTER, events=fail(1, 2, kind="ataques")), config=SERIAL),
+    Case("falha_nas_ideias", say(BETTER, events=fail("todas", kind="ideias")), config=SERIAL),
     Case("falha_nas_reescritas", say(BETTER, events=fail("todas", kind="reescrita"))),
     Case("falha_no_juiz", say(BETTER, events=fail(*range(1, 9), kind="juiz"))),
-    Case("falha_em_parte", say(LUCKY, BETTER, events=fail(*range(3, 400, 7)))),
-    Case("muitos_pedidos", lambda c: say(BETTER, events=fail(*range(2, 400, 6), error=rate_limit()))(c)),
+    Case("falha_em_parte", say(LUCKY, BETTER, events=fail(*range(3, 400, 9)))),
+    Case("muitos_pedidos", lambda c: say(BETTER, events=fail(*range(2, 400, 7), error=rate_limit()))(c)),
     Case("resposta_sem_formato", say(LUCKY, BETTER, events=fail(*range(1, 400, 5), error="sem formato"))),
-    Case("modelo_não_responde", say(BETTER, events=fail(*range(4, 400, 9), error=Hang("sem resposta")))),
+    Case("modelo_não_responde", say(BETTER, events=fail(*range(4, 400, 11), error=Hang("sem resposta")))),
     Case("nunca_responde", say(BETTER, events=fail(*range(1, 999), error=Hang("sem resposta")))),
     Case("sem_tempo", say(LUCKY, BETTER, cost=19.0), config={"MCTS_TOTAL_TIMEOUT_S": 150}),
-    Case("tempo_curto_na_final", say(LUCKY, BETTER, cost=9.0), config=SERIAL | {"MCTS_TOTAL_TIMEOUT_S": 260}),
-    Case("iteração_lenta", say(WORSE, WORSE * 2, ALMOST, cost=9.0), config=LONG | {"MCTS_ITERATION_TIMEOUT_S": 100}),
-    Case("poucas_chamadas", say(WORSE, WORSE * 2, ALMOST), config=LONG | {"MCTS_ITERATION_LLM_CALL_LIMIT": 10}),
+    Case("tempo_curto_na_final", say(BETTER, cost=9.0), config=SERIAL | {"MCTS_TOTAL_TIMEOUT_S": 260}),
     Case("interrompida", _call(_stop)),
-    Case("interrompida_com_resultado", _stop_after_win, config=SERIAL),
+    Case("interrompida_antes_da_busca", _stop_at("pedidos", 1, BETTER), config=SERIAL),
+    Case("interrompida_com_resultado", _stop_at("juiz", 8, BETTER, WORSE), config=SERIAL),
+    Case("interrompida_na_prova_final", _stop_at("juiz", 12, BETTER), config=SERIAL),
     Case("apagada_no_meio", _call(_delete)),
     Case("segunda_otimização", _call(_second_job)),
     Case("sem_modelo", say(BETTER), config={"MODEL_NAME": "", "API_KEY": ""}),
     Case("erro_fatal", say(BETTER), config={"DSPY_NUM_RETRIES": "muitas"}),
+    Case("pasta_bloqueada", say(BETTER), config=SERIAL, files={"outputs": "não é uma pasta"}),
     Case("depois_de_pronta", say(BETTER), play=run_app_then_clean),
 ]
 
@@ -347,6 +320,18 @@ def _mild(_client):
     return Model([ENGLISH], rigor=lambda original, new: (True, 70.0, ["a", "b", "c", "d"]))
 
 
+def _read_jobs(case, client):
+    """A tela reabre otimizações cujo arquivo foi gravado pela metade ou por outra versão."""
+    for job in [Path(path).stem for path in case.files]:
+        for path in [f"/api/jobs/{job}", f"/api/stream/{job}", f"/api/jobs/{job}", f"/api/stream/{job}"]:
+            request(client, "GET", path)
+    request(client, "GET", "/api/jobs")
+
+
+def _partial_jobs(**jobs):
+    return {f"src/outputs/jobs/{job}.json": json.dumps(fields) for job, fields in jobs.items()}
+
+
 JOBS = (
     _job_file("pronto", "completed", result=ENGLISH + BETTER)
     | _job_file("órfão", "running", regras_adicionais="uma regra")
@@ -370,128 +355,6 @@ HTTP = [
         memory=GOOD,
         files={"src/outputs/golden/golden_set.json": '{"version": "v", "probes": []}'},
     ),
-]
-
-
-# ── Acrescentados depois da primeira gravação ────────────────────────────────
-# O relógio falso segue de um caso para o outro: um caso novo entra aqui, no fim, para não mudar a hora dos de cima.
-
-COMPOSED = ("composite:compressao_formalizacao+variacao_tom", "composite:preservacao_blocos+reorganizacao_falha+x")
-WITH_COGNITIVE = ("composite:mutador_cognitivo+compressao_formalizacao", "reorganizacao_falha", "Foco")
-WIDE = {"MCTS_NUM_THREADS": 1, "MCTS_MAX_ITERATIONS": 40, "MCTS_PROGRESSIVE_C": 9, "MCTS_TOTAL_TIMEOUT_S": 99999}
-
-
-def _undone(_client):
-    """A segunda etapa de uma composição desfaz a primeira."""
-    return Model(lambda text, _: ENGLISH if text.strip() != ENGLISH.strip() else text + WORSE)
-
-
-def _approving(every, otherwise="", first=0, stop_at=None, model=Model, **options):
-    """Aprova as ``first`` primeiras reescritas e, depois, uma a cada ``every``; as outras levam ``otherwise``.
-
-    ``stop_at``: a chamada ao modelo em que o usuário interrompe."""
-
-    def rewrite(text, n):
-        return text + (f"{ALMOST}Point {n}.\n" if n < first or n % every == 0 else otherwise * (n + 1))
-
-    return lambda client: model(rewrite, events={stop_at: lambda: _stop(client)} if stop_at else None, **options)
-
-
-class _Barren(Model):
-    """A estratégia descoberta nunca muda o texto."""
-
-    def _reescrita(self, system, user, number):
-        if "Seja focado" not in m.field(user, "estrategia_mutacao"):
-            return super()._reescrita(system, user, number)
-        return m.answer(system, reasoning="r", critica="c", nova_instrucao=m.field(user, "instrucao_anterior"))
-
-
-def _meeting(_client):
-    """Dois caminhos da árvore chegam ao mesmo texto, pondo as mesmas frases em outra ordem."""
-    phrases = [ALMOST, LUCKY, BETTER]
-
-    def rewrite(text, n):
-        missing = [phrase for phrase in phrases if phrase not in text]
-        if not missing:
-            return text + WORSE
-        added = missing[n % len(missing)]
-        return ENGLISH + "".join(phrase for phrase in phrases if phrase in text or phrase == added)
-
-    return Model(rewrite)
-
-
-def _read_jobs(case, client):
-    """A tela reabre otimizações cujo arquivo foi gravado pela metade ou por outra versão."""
-    for job in [Path(path).stem for path in case.files]:
-        for path in [f"/api/jobs/{job}", f"/api/stream/{job}", f"/api/jobs/{job}", f"/api/stream/{job}"]:
-            request(client, "GET", path)
-    request(client, "GET", "/api/jobs")
-
-
-def _partial_jobs(**jobs):
-    return {f"src/outputs/jobs/{job}.json": json.dumps(fields) for job, fields in jobs.items()}
-
-
-LATER_APP = [
-    Case("composta_recusada", say(WORSE), config=SERIAL, memory=memory(0.9, 0.4, strategies=COMPOSED)),
-    Case("composta_aprovada", say(BETTER), config=SERIAL, memory=memory(0.9, 0.4, strategies=COMPOSED)),
-    Case(
-        "composta_em_paralelo",
-        say(WORSE, ALMOST, WORSE * 2, BETTER),
-        config=LONG,
-        memory=memory(0.9, 0.4, 0.8, strategies=COMPOSED),
-    ),
-    Case(
-        "composta_com_cognitivo",
-        say(WORSE, LUCKY),
-        config=LONG | SERIAL,
-        memory=memory(0.9, 0.4, 0.8, strategies=WITH_COGNITIVE),
-    ),
-    Case(
-        "composta_falha",
-        lambda c: say(WORSE, BETTER, events=fail(1, 3, 4, kind="reescrita"))(c),
-        config=SERIAL,
-        memory=memory(0.9, 0.4, strategies=COMPOSED),
-    ),
-    Case(
-        "composta_não_responde",
-        say(WORSE, events=fail(1, 2, 5, kind="reescrita", error=Hang("sem resposta"))),
-        config=SERIAL | {"MCTS_LLM_TIMEOUT": 20, "MCTS_COMPOSITE_TIMEOUT_S": 30},
-        memory=memory(0.9, 0.4, strategies=COMPOSED),
-    ),
-    Case("composta_repetida", _approving(4), config=WIDE, memory=memory(*[0.95] * 18, strategies=COMPOSED)),
-    Case("composição_desfeita", _undone, config=LONG | SERIAL),
-    Case("cognitivo_sem_vantagem", say(BETTER), memory=memory(0.2, 0.5, strategies=("mutador_cognitivo",))),
-    Case("descoberta_sem_nome", _approving(4, names=("",)), config=WIDE),
-    Case(
-        "descoberta_rebaixada",
-        _approving(4, model=_Barren, names=("Tom de voz",)),
-        config=WIDE | {"MCTS_PROGRESSIVE_C": 1},
-    ),
-    Case(
-        "descoberta_lenta",
-        _approving(4, WORSE, first=8, cost={"descoberta": 40.0}, names=("Tom de voz",)),
-        config=WIDE | {"MCTS_ITERATION_TIMEOUT_S": 100},
-    ),
-    Case(
-        "limite_de_chamadas",
-        _approving(5, WORSE, first=10, names=[f"Foco {n}" if n % 3 == 0 else "Foco" for n in range(40)]),
-        config=WIDE | {"MCTS_ITERATION_LLM_CALL_LIMIT": 10},
-    ),
-    Case(
-        "caminhos_que_se_juntam",
-        _meeting,
-        config=WIDE | {"MCTS_PROGRESSIVE_C": 1, "MCTS_MAX_ITERATIONS": 20},
-    ),
-    Case("interrompida_antes_da_busca", _approving(1, stop_at=("pedidos", 1)), config=SERIAL),
-    Case(
-        "limite_de_uso_seguido",
-        lambda c: say(BETTER, events=fail("todas", kind="reescrita", error=rate_limit()))(c),
-        config=SERIAL | {"MCTS_ITERATION_TIMEOUT_S": 70},
-    ),
-    Case("pasta_bloqueada", say(BETTER), config=SERIAL, files={"outputs": "não é uma pasta"}),
-]
-LATER_HTTP = [
     Case(
         "jobs_incompletos",
         say(BETTER),
@@ -505,16 +368,6 @@ LATER_HTTP = [
         ),
     ),
 ]
-COMPOSED_DRAWS = range(60, 100)
-
-
-def drawn_composed(seed):
-    """Otimização sorteada, pelo app, com estratégias compostas no histórico."""
-    rng = random.Random(f"composta {seed}")
-    case = drawn(seed)
-    rewards = [rng.choice([0.2, 0.5, 0.7, 0.85, 0.95]) for _ in range(rng.choice([2, 6, 30]))]
-    strategies = rng.sample(COMPOSED + WITH_COGNITIVE, rng.choice([2, 3, 5]))
-    return replace(case, memory=memory(*rewards, skill=case.skill, strategies=strategies), command=())
 
 
 def prepare(case, client):

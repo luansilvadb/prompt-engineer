@@ -106,37 +106,23 @@ export function connectSSE(jobId, treeVm, consoleVm, onResult, onEnd, updateStat
             if (data.text) {
                 consoleVm.addLog(data.text);
 
-                if (data.text.includes('Iteração MCTS')) {
-                    const match = data.text.match(/Iteração MCTS (\d+)\/(\d+)/);
-                    if (match) {
-                        const current = parseInt(match[1]);
-                        const total = parseInt(match[2]);
-                        const percent = Math.min(95, Math.round((current / total) * 100));
-                        el.progressBarFill.style.width = `${percent}%`;
+                // O tempo governa a busca: a barra anda com os minutos gastos, não com as rodadas.
+                const match = data.text.match(/Rodada (\d+) \(([\d.]+) de ([\d.]+) min\)/);
+                if (match) {
+                    const [round, spent, limit] = match.slice(1).map(Number);
+                    const percent = Math.max(5, Math.min(95, Math.round((spent / limit) * 100)));
+                    el.progressBarFill.style.width = `${percent}%`;
 
-                        // Atualiza título do painel de progresso com iteração real
-                        const panelHeader = el.progressPanel?.querySelector('.panel-header h2');
-                        if (panelHeader) {
-                            panelHeader.innerHTML = `<i class="fa-solid fa-terminal"></i> Console de Execução <small>(${current}/${total})</small>`;
-                        }
+                    const panelHeader = el.progressPanel?.querySelector('.panel-header h2');
+                    if (panelHeader) {
+                        panelHeader.innerHTML = `<i class="fa-solid fa-terminal"></i> Console de Execução <small>(Rodada ${round})</small>`;
                     }
                 }
             }
         },
 
         node: (e) => {
-            const node = JSON.parse(e.data);
-            treeVm.addNode(node);
-
-            // Atualiza métricas em tempo real no header da árvore MCTS
-            const stats = treeVm.getStats();
-            if (stats) {
-                if (el.mctsNodeCount) el.mctsNodeCount.textContent = stats.nodeCount;
-                if (el.mctsDagHits) el.mctsDagHits.textContent = stats.dagHits || 0;
-                if (el.mctsBestScore) {
-                    el.mctsBestScore.textContent = (stats.bestScore * 100).toFixed(1) + '%';
-                }
-            }
+            treeVm.addNode(JSON.parse(e.data));
         },
 
         result: (e) => {
@@ -146,11 +132,10 @@ export function connectSSE(jobId, treeVm, consoleVm, onResult, onEnd, updateStat
         },
 
         cost: (e) => {
-            // Item 13: metricas de custo por iteracao
             const costData = JSON.parse(e.data);
             if (costData.iteration && costData.llm_calls) {
                 consoleVm.addLog(
-                    `    [Custo] Iteracao ${costData.iteration}: ${costData.llm_calls} chamadas LLM` +
+                    `    [Custo] Rodada ${costData.iteration}: ${costData.llm_calls} chamadas LLM` +
                     (costData.estimated_tokens ? `, ~${costData.estimated_tokens} tokens` : '')
                 );
             }

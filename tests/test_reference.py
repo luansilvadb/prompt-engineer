@@ -1,4 +1,4 @@
-"""O programa inteiro sai igual à gravação de referência, feita com o código de antes do enxugamento.
+"""O programa inteiro sai igual à gravação de referência.
 
 Se a mudança de comportamento for de propósito, grave de novo no mesmo commit, com a diferença explicada:
 ``python -m tests.reference.record tests/reference/data``.
