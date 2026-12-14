@@ -296,10 +296,12 @@ historyVm.addEventListener('jobDetailsLoaded', (e) => {
 // ── Trocar de skill ─────────────────────────────────────────────────────────
 const skillName = (skill) => (skill.match(/^name:.*/m) ?? skill.match(/\S.*/))?.[0].trim();
 
-// O pedido de melhoria era para a skill anterior. O que foi digitado depois dela fica.
-el.originalSkillInput.addEventListener('input', () => {
+// O pedido de melhoria era para a skill anterior. O que foi digitado depois dela fica. Só colar troca de skill:
+// quem digita está editando a mesma, até quando muda o nome ou a primeira linha.
+el.originalSkillInput.addEventListener('input', (event) => {
+    const pasted = ['insertFromPaste', 'insertFromDrop'].includes(event.inputType);
     const anotherSkill = skillName(el.originalSkillInput.value) !== skillName(stateOriginalSkill);
-    if (anotherSkill && el.improveInput.value.trim() === stateImprovement.trim()) {
+    if (pasted && anotherSkill && el.improveInput.value.trim() === stateImprovement.trim()) {
         el.improveInput.value = '';
     }
 });

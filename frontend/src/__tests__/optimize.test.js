@@ -34,8 +34,8 @@ describe("iniciar a otimização", () => {
         await import("../index.js");
     });
 
-    async function start(improvement) {
-        $("original-skill-input").value = "Entreviste o usuário sobre o plano.";
+    async function start(improvement, skill = "Entreviste o usuário sobre o plano.") {
+        $("original-skill-input").value = skill;
         $("improve-input").value = improvement;
         $("btn-start-opt").click();
         await vi.waitFor(() => expect(stream).toBeDefined());
@@ -90,26 +90,37 @@ describe("iniciar a otimização", () => {
     });
 
     describe("ao trocar de skill", () => {
-        const write = (skill) => {
+        const enter = (inputType) => (skill) => {
             $("original-skill-input").value = skill;
-            $("original-skill-input").dispatchEvent(new Event("input"));
+            $("original-skill-input").dispatchEvent(new InputEvent("input", { inputType }));
         };
+        const type = enter("insertText");
+        const paste = enter("insertFromPaste");
 
         it("limpa o que o usuário quis melhorar na anterior", async () => {
             await start("mais perguntas");
-            write("Entreviste o usuário sobre o plano.\nSeja breve.");
+            paste("Entreviste o usuário sobre o plano.\nSeja breve.");
             expect($("improve-input").value).toBe("mais perguntas");
-            write("---\nname: outra\n---\nRevise o código.");
+            paste("---\nname: outra\n---\nRevise o código.");
             expect($("improve-input").value).toBe("");
+        });
+
+        it.each([
+            ["sem nome", "Entreviste o usuário sobre o plano.", "Entreviste a equipe sobre o plano."],
+            ["com nome", "---\nname: grilling\n---\nEntreviste.", "---\nname: grilling-2\n---\nEntreviste."],
+        ])("não apaga ao editar a primeira linha ou o nome de uma skill %s", async (_, skill, edited) => {
+            await start("mais perguntas", skill);
+            type(edited);
+            expect($("improve-input").value).toBe("mais perguntas");
         });
 
         it("não apaga o que ele acabou de digitar", async () => {
             $("improve-input").value = "antes da primeira skill";
-            write("Entreviste o usuário sobre o plano.");
+            paste("Entreviste o usuário sobre o plano.");
             expect($("improve-input").value).toBe("antes da primeira skill");
             await start("mais perguntas");
             $("improve-input").value = "para a próxima";
-            write("Revise o código.");
+            paste("Revise o código.");
             expect($("improve-input").value).toBe("para a próxima");
         });
     });
