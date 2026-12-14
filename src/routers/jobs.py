@@ -4,8 +4,9 @@ import asyncio
 import json
 import os
 import uuid
+from io import StringIO
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from loguru import logger
 from slowapi import Limiter
@@ -13,7 +14,7 @@ from slowapi.util import get_remote_address
 from sse_starlette.sse import EventSourceResponse
 
 import src.store as job_store
-from src.config import _get_env_path
+from src.config import _get_env_path, check_address, check_request
 from src.context_audit import audit_context_heuristics
 from src.domain.config import load_mcts_config
 from src.drift.cache import load_drift_cache
@@ -68,6 +69,10 @@ async def start_optimization(request: Request, body: OtimizacaoRequestDTO, backg
     logger.info(
         "Nova otimização solicitada | model={} | skill_len={}", body.modelName or "default", len(body.skillOriginal)
     )
+    try:
+        check_request(body.modelName, body.modelPrefix, body.apiBase, body.apiKey)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     cancel_all_active_jobs()
 
     job_id = str(uuid.uuid4())
@@ -209,9 +214,20 @@ def _read_dotenv() -> dict[str, str]:
 
 def _write_dotenv(updates: dict[str, str]) -> None:
     """Troca as chaves pedidas e mantém as outras. Um valor vazio apaga a chave."""
+    # O dotenv descarta aspas e espaços em volta: um valor só com eles está vazio.
+    updates = {key: value.strip(" \"'") for key, value in updates.items()}
+    for value in updates.values():
+        # O que muda outra linha do .env, copia outra variável ou não cabe no ambiente do Windows.
+        if not value.isprintable() or "${" in value or len(value) > 2000:
+            raise ValueError("Valor inválido: use um texto curto, em uma linha só e sem o sinal ${.")
     values = {key: value for key, value in {**_read_dotenv(), **updates}.items() if value or key not in updates}
+    text = "\n".join(f"{key}={value}" for key, value in values.items()) + "\n"
+    loaded = dotenv_values(stream=StringIO(text))
+    typed_key = updates.get("API_KEY") and loaded.get("API_KEY")
+    check_address(loaded, typed_key)  # o que vale agora: a chave apagada continua no ambiente
+    check_address({**updates, **loaded}, typed_key)  # o que vale quando o app reabrir
     _ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _ENV_PATH.write_text("\n".join(f"{key}={value}" for key, value in values.items()) + "\n", encoding="utf-8")
+    _ENV_PATH.write_text(text, encoding="utf-8")
     load_dotenv(_ENV_PATH, override=True)
 
 
@@ -228,7 +244,10 @@ async def get_config():
 
 @router.post("/config")
 async def save_config(body: ConfigRequestDTO):
-    _write_dotenv({_ENV_KEYS[field]: value for field, value in body if value is not None})
+    try:
+        _write_dotenv({_ENV_KEYS[field]: value for field, value in body if value is not None})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     return {"status": "ok", "message": "Configurações salvas no .env"}
 
 

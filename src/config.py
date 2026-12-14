@@ -35,6 +35,30 @@ def _resolve_api_key(api_key: str | None = None) -> str:
     return api_key or env.get("API_KEY") or env.get("NVIDIA_API_KEY") or env.get("OPENAI_API_KEY", "sk-1234")
 
 
+def _key_and_address(env: dict) -> tuple:
+    key = env.get("API_KEY") or env.get("NVIDIA_API_KEY") or env.get("OPENAI_API_KEY")
+    # Alguns provedores usam como endereço o link que estiver no nome do modelo.
+    model = f"{env.get('MODEL_PREFIX')}/{env.get('MODEL_NAME')}"
+    return key, env.get("API_BASE") or None, model if "://" in model else None
+
+
+def check_address(changes: dict, typed_key: str | None = None) -> None:
+    """A chave salva só vai para o endereço salvo: para outro endereço, a chave tem de ser digitada."""
+    load_dotenv(_get_env_path())
+    wanted = _key_and_address({**os.environ, **changes})
+    if wanted[0] and wanted[0] != typed_key and wanted != _key_and_address(os.environ):
+        raise ValueError(
+            "O endereço da IA é diferente do salvo. Digite também a chave de API: "
+            "a chave salva só é enviada ao endereço salvo."
+        )
+
+
+def check_request(model_name=None, model_prefix=None, api_base=None, api_key=None) -> None:
+    """Confere o endereço de uma otimização; campo vazio vale o que está salvo."""
+    asked = {"MODEL_NAME": model_name, "MODEL_PREFIX": model_prefix, "API_BASE": api_base, "API_KEY": api_key}
+    check_address({name: value for name, value in asked.items() if value}, api_key)
+
+
 def _resolve_model_name(model_name: str | None = None, model_prefix: str | None = None) -> str | None:
     """O nome do modelo com o prefixo do provedor no formato do litellm."""
     name = model_name or os.environ.get("MODEL_NAME")
@@ -58,7 +82,7 @@ def setup(model_name=None, model_prefix=None, api_base=None, api_key=None):
     """Cria o modelo pedido, ou o do .env, e o deixa como padrão do DSPy."""
     from src.infrastructure.dspy_impl import NormalizingLM  # dspy_impl importa este módulo
 
-    load_dotenv(_get_env_path())
+    check_request(model_name, model_prefix, api_base, api_key)
     os.environ["LITELLM_LOG"] = "DEBUG"
     litellm.drop_params = True
 

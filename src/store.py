@@ -3,12 +3,16 @@
 import datetime
 import json
 import os
+import re
 import uuid
 from contextlib import suppress
 from pathlib import Path
 
 JOBS_DIR = Path("src/outputs/jobs")
 SKILLS_DIR = Path("src/outputs/skills")
+
+# O id chega pela URL e vira nome de arquivo: sem barra, ponto nem dois-pontos, ele não sai de JOBS_DIR.
+_JOB_ID = re.compile(r"[\w-]+")
 
 # A chave da API fica de fora.
 _SAVED_FIELDS = (
@@ -70,7 +74,7 @@ def load_all_jobs(skip: int = 0, limit: int = 50, status: str | None = None) -> 
 
 def load_job(job_id: str) -> dict | None:
     path = _job_path(job_id)
-    if not path.exists():
+    if not _JOB_ID.fullmatch(job_id) or not path.exists():
         return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -81,7 +85,7 @@ def load_job(job_id: str) -> dict | None:
 
 def delete_job(job_id: str) -> bool:
     path = _job_path(job_id)
-    if not path.exists():
+    if not _JOB_ID.fullmatch(job_id) or not path.exists():
         return False
     try:
         path.unlink()

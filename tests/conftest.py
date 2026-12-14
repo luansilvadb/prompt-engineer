@@ -1,3 +1,4 @@
+import functools
 import json
 import sys
 import threading
@@ -5,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import ModuleType
 from unittest.mock import MagicMock, patch
 
+import fastapi.testclient
 import pytest
 
 from src.domain.agent_interfaces import VereditoComparacao
@@ -15,6 +17,9 @@ except ImportError:
     sentence_transformers = ModuleType('sentence_transformers')
     sys.modules['sentence_transformers'] = sentence_transformers
     sentence_transformers.SentenceTransformer = MagicMock()
+
+# O app só atende o endereço da própria tela; o padrão do TestClient é "testserver".
+fastapi.testclient.TestClient = functools.partial(fastapi.testclient.TestClient, base_url="http://127.0.0.1")
 
 @pytest.fixture(autouse=True)
 def clear_semantic_cache():

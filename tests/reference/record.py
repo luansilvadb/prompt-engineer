@@ -146,7 +146,7 @@ class Recorder:
             self._record("cli", case, None)
         draws = [scenarios.drawn(seed) for seed in range(DRAWS)]
         digests = {case.name: self._draw(case, None) for case in draws if case.command and self._wants(case.name)}
-        with TestClient(self._app, raise_server_exceptions=False) as client:
+        with TestClient(self._app, base_url="http://127.0.0.1", raise_server_exceptions=False) as client:
             for case in scenarios.APP:
                 self._record("app", case, client)
             for case in scenarios.HTTP:
