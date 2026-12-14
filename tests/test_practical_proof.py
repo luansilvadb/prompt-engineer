@@ -9,24 +9,22 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import pytest
 
 from src.domain.agent_interfaces import VereditoComparacao
-from src.evaluators.practical_proof import NEUTRAL_SCORE, PracticalProof
+from src.evaluators.practical_proof import MAX_SIZE_RATIO, NEUTRAL_SCORE, PracticalProof
 from src.utils.fresh_answers import wants_fresh_answer
 
 ORIGINAL = "Summarize the text for the user. Never change the quotes. Answer in three sentences."
 CANDIDATE = "Summarize the text for the user. Never change the quotes. Answer in exactly three sentences."
 TRANSLATED = "Resuma o texto para o usuário. Nunca altere as citações. Responda em três frases, sem mais nada."
 
-
-TRIAGE, FINAL = ["t0", "t1", "t2"], ["f0", "f1", "f2"]
-REQUESTS = [request for pair in zip(TRIAGE, FINAL, strict=True) for request in pair]
+ATTACKS, FINAL = ["a0", "a1", "a2"], ["f0", "f1", "f2"]
 
 
 class Agent:
-    """Para cada pedido da triagem e da prova final, quem o juiz prefere ("new", "old", "tie", ou sempre o
+    """Para cada ataque e cada pedido da prova final, quem o juiz prefere ("new", "old", "tie", ou sempre o
     lado "A" ou "B") ou o erro que acontece."""
 
-    def __init__(self, *triage, final=("old", "old", "old"), requests=REQUESTS):
-        self.outcomes = dict(zip(TRIAGE, triage, strict=False)) | dict(zip(FINAL, final, strict=True))
+    def __init__(self, *duel, final=("old", "old", "old"), requests=FINAL):
+        self.outcomes = dict(zip(ATTACKS, duel, strict=False)) | dict(zip(FINAL, final, strict=True))
         self.requests = list(requests)
         self.generated = 0
         self.ran = []
@@ -46,8 +44,7 @@ class Agent:
         if isinstance(outcome, Exception):
             raise outcome
         sides = {resposta_a.split()[0]: "A", resposta_b.split()[0]: "B", "A": "A", "B": "B"}
-        winner = sides.get(outcome, "empate")
-        return VereditoComparacao(winner, "motivo do juiz")
+        return VereditoComparacao(sides.get(outcome, "empate"), "motivo do juiz", "falta o prazo")
 
 
 @pytest.fixture
@@ -55,9 +52,16 @@ def prove():
     with ThreadPoolExecutor(8) as pool:
         def _create(agent, time_left=lambda cap: cap, **kwargs):
             kwargs = {"call_timeout": 5, **kwargs}
-            return PracticalProof(agent, ORIGINAL, submit=pool.submit, time_left=time_left, **kwargs)
+            proof = PracticalProof(agent, ORIGINAL, submit=pool.submit, time_left=time_left, **kwargs)
+            assert proof.prepare()
+            return proof
 
         yield _create
+
+
+def duel(proof, candidate=CANDIDATE):
+    """A candidata contra a original, que faz o papel de campeã."""
+    return proof.judge(candidate, proof.face(ORIGINAL, ATTACKS))
 
 
 @pytest.mark.parametrize(
@@ -73,48 +77,55 @@ def prove():
         (("old", "old", "old"), False, 0.0),
     ],
 )
-def test_so_passa_na_triagem_quem_vence_dois_de_tres(prove, outcomes, approved, score):
-    proof = prove(Agent(*outcomes))
-    assert proof.prepare()
-
-    verdict = proof.judge(CANDIDATE)
+def test_so_toma_o_lugar_da_campea_quem_vence_dois_de_tres(prove, outcomes, approved, score):
+    verdict = duel(prove(Agent(*outcomes)))
 
     assert verdict.approved is approved
+    assert verdict.barred is False
     assert verdict.score == pytest.approx(score)
     assert (verdict.score > NEUTRAL_SCORE) is approved
 
 
-def test_pedidos_sao_criados_uma_vez_e_a_original_responde_uma_vez_a_cada_um(prove):
+def test_a_campea_responde_uma_vez_a_cada_ataque_e_todas_as_desafiantes_enfrentam_a_mesma_resposta(prove):
     agent = Agent("old", "old", "old")
     proof = prove(agent)
-    proof.prepare()
+    answers = proof.face(ORIGINAL, ATTACKS)
 
-    proof.judge(CANDIDATE)
-    proof.judge(CANDIDATE + " Be brief.")
+    proof.judge(CANDIDATE, answers)
+    proof.judge(CANDIDATE + " Be brief.", answers)
 
-    assert agent.generated == 1
-    assert sorted(request for skill, request in agent.ran if skill == ORIGINAL) == TRIAGE
+    assert answers == {attack: f"old answer to {attack}" for attack in ATTACKS}
+    assert sorted(request for skill, request in agent.ran if skill == ORIGINAL) == ATTACKS
     assert len(agent.compared) == 6
+
+
+def test_ataque_repetido_vazio_que_falha_ou_igual_a_um_reservado_fica_de_fora(prove):
+    agent = Agent()
+    answer = agent.executar
+    agent.executar = lambda skill, pedido: " " if pedido == "a1" else answer(skill, pedido)
+
+    answers = prove(agent).face(ORIGINAL, ["f1", "a0", " a0 ", "", None, "a1", "a2", "sobra"])
+
+    assert list(answers) == ["a0", "a2"]
 
 
 def test_mesmo_texto_nao_ganha_segunda_chance(prove):
     agent = Agent("new", "tie", "old")
     proof = prove(agent)
-    proof.prepare()
 
-    assert not proof.judge(CANDIDATE).approved
-    agent.outcomes = dict.fromkeys(TRIAGE, "new")
+    assert not duel(proof).approved
+    agent.outcomes = dict.fromkeys(ATTACKS, "new")
+    again = duel(proof, f"\n{CANDIDATE}\n")
 
-    assert not proof.judge(f"\n{CANDIDATE}\n").approved
+    assert (again.approved, again.barred) == (False, True)
     assert len(agent.compared) == 3
 
 
 def test_juiz_compara_as_cegas_em_ordem_sorteada(prove):
     agent = Agent("new", "new", "new")
-    proof = prove(agent, rng=random.Random(7), extra_rules="Use tom formal.")
-    proof.prepare()
+    proof = prove(agent, rng=random.Random(7), wish="Use tom formal.")
     for i in range(10):
-        assert proof.judge(f"{CANDIDATE} Rule {i}.").approved  # vence nos dois lados
+        assert duel(proof, f"{CANDIDATE} Rule {i}.").approved  # vence nos dois lados
 
     sides = [a.split()[0] for _, _, a, _ in agent.compared]
     assert 5 < sides.count("new") < 25
@@ -124,94 +135,103 @@ def test_juiz_compara_as_cegas_em_ordem_sorteada(prove):
         assert "Rule" not in objective  # nada no objetivo denuncia a versão nova
 
 
-def test_original_identica_nao_vai_ao_juiz_nem_e_punida(prove):
-    agent = Agent("old", "old", "old")
-    proof = prove(agent)
-    proof.prepare()
+def test_a_original_de_volta_e_recusada_sem_gastar_o_juiz(prove):
+    agent = Agent("new", "new", "new")
 
-    verdict = proof.judge(f"  {ORIGINAL}\n")
+    verdict = duel(prove(agent), f"  {ORIGINAL}\n")
 
-    assert (verdict.approved, verdict.score) == (False, NEUTRAL_SCORE)
+    assert (verdict.approved, verdict.score, verdict.barred) == (False, 0.0, True)
     assert agent.compared == []
 
 
 def test_respostas_iguais_empatam_sem_juiz(prove):
     agent = Agent("new", "new", "new")
     agent.executar = lambda skill, pedido: "a mesma resposta"
-    proof = prove(agent)
-    proof.prepare()
 
-    assert not proof.judge(CANDIDATE).approved
+    assert not duel(prove(agent)).approved
     assert agent.compared == []
+
+
+def test_o_duelo_mostra_onde_cada_lado_foi_mal(prove):
+    won, lost, tied = duel(prove(Agent("new", "old", "tie"))).duels
+
+    assert "Perdeu para outra versão: motivo do juiz" in won.weakness(of_new=False)
+    assert "Ainda faltou: falta o prazo" in won.weakness(of_new=True)
+    assert "Perdeu para outra versão: motivo do juiz" in lost.weakness(of_new=True)
+    assert '"a1"' in lost.weakness(of_new=True)
+    assert "Ainda faltou: falta o prazo" in tied.weakness(of_new=False)
+    side = {"A": "B", "B": "A"}[won.new_side]
+    assert f"(A skill era a resposta {side}.)" in won.weakness(of_new=False)
 
 
 @pytest.mark.parametrize(
     ("candidate", "reason"),
     [
-        (f"{ORIGINAL} {'Be kind. ' * 12}", "1 passou do dobro do tamanho"),
+        (f"{ORIGINAL} {'Be kind. ' * 40}", "1 passou de 4 vezes o tamanho da original"),
         (TRANSLATED, "1 mudou o idioma"),
         ("Summarize the text for the user. Answer in three sentences.", "1 perdeu ou contradisse uma regra"),
+        ("  \n", "1 perdeu ou contradisse uma regra"),
     ],
 )
 def test_tamanho_idioma_e_regra_barram_antes_de_gastar_chamadas(prove, candidate, reason):
     agent = Agent("new", "new", "new")
     proof = prove(agent)
-    proof.prepare()
+    answers = proof.face(ORIGINAL, ATTACKS)
     calls = len(agent.ran)
 
-    assert not proof.judge(candidate).approved
+    verdict = proof.judge(candidate, answers)
 
+    assert (verdict.approved, verdict.barred) == (False, True)
+    assert verdict.note.startswith("Recusada: ")
     assert len(agent.ran) == calls
     assert agent.compared == []
     assert reason in proof.why_none_won()
 
 
-def test_exatamente_o_dobro_do_tamanho_ainda_e_comparada(prove):
+def test_exatamente_quatro_vezes_o_tamanho_ainda_e_comparada(prove):
     proof = prove(Agent("new", "new", "new"))
-    proof.prepare()
-    padding = " Be kind and stay calm."
-    candidate = (ORIGINAL + padding * 9)[: 2 * len(ORIGINAL)]
-    candidate = candidate[:-1] + "."
+    limit = MAX_SIZE_RATIO * len(ORIGINAL)
+    candidate = (ORIGINAL + " Be kind and stay calm." * 20)[: limit - 1] + "."
 
-    assert len(candidate) == 2 * len(ORIGINAL)
-    assert proof.judge(candidate).approved
-    assert not proof.judge(candidate + "!").approved
+    assert MAX_SIZE_RATIO == 4
+    assert len(candidate) == limit
+    assert duel(proof, candidate).approved
+    assert not duel(proof, candidate + "!").approved
 
 
-def test_sem_seis_pedidos_diferentes_nao_ha_prova(prove):
-    agent = Agent(requests=["t0", " t0 ", "", "f0", "t1", "f1", "t2"])
-    proof = prove(agent)
+def test_sem_tres_pedidos_diferentes_nao_ha_prova_final():
+    agent = Agent(requests=["f0", " f0 ", "", "f1", None])
+    proof = PracticalProof(agent, ORIGINAL, submit=_now, time_left=lambda cap: cap, call_timeout=5)
 
     assert proof.prepare() is False
     assert agent.generated == 3  # tentou de novo antes de desistir
     assert proof.why_none_won() == "não consegui criar os pedidos de exemplo para comparar as versões."
 
 
-def test_pedidos_de_chamadas_diferentes_se_somam_e_a_falha_e_tentada_de_novo(prove):
-    agent = Agent("new", "new", "new")
-    answers = iter([["t0", "f0", "t1", "f1"], RuntimeError("instável"), ["f1", "t2", "f2", "sobra"]])
+def test_pedidos_de_chamadas_diferentes_se_somam_e_a_falha_e_tentada_de_novo():
+    agent = Agent("new", "new", "new", final=("new", "new", "new"))
+    answers = iter([["f0", "f1"], RuntimeError("instável"), ["f1", "f2", "sobra"]])
 
     def flaky(skill, quantidade):
-        assert quantidade == 6
+        assert (skill, quantidade) == (ORIGINAL, 3)
         answer = next(answers)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
     agent.gerar_pedidos = flaky
-    proof = prove(agent)
+    proof = PracticalProof(agent, ORIGINAL, submit=_now, time_left=lambda cap: cap, call_timeout=5)
 
     assert proof.prepare()
-    assert proof.judge(CANDIDATE).approved
+    assert proof.confirm(CANDIDATE).approved
+    assert {request for _, request in agent.ran} == set(FINAL)
 
 
 def test_resposta_vazia_e_erro_nao_vitoria(prove):
     agent = Agent("new", "new", "new")
     agent.executar = lambda skill, pedido: "old answer" if skill == ORIGINAL else "  "
-    proof = prove(agent)
-    proof.prepare()
 
-    verdict = proof.judge(CANDIDATE)
+    verdict = duel(prove(agent))
 
     assert not verdict.approved
     assert "resposta vazia" in verdict.note
@@ -223,10 +243,9 @@ def test_chamada_presa_nao_prende_a_prova(prove):
     answer = agent.executar
     agent.executar = lambda skill, pedido: answer(skill, pedido) if skill == ORIGINAL else str(release.wait(10))
     proof = prove(agent, time_left=lambda cap: min(cap, 0.2))
-    proof.prepare()
 
     start = time.monotonic()
-    verdict = proof.judge(CANDIDATE)
+    verdict = duel(proof)
     release.set()
 
     assert not verdict.approved
@@ -236,16 +255,15 @@ def test_chamada_presa_nao_prende_a_prova(prove):
 
 def test_motivo_em_portugues_soma_as_recusas(prove):
     proof = prove(Agent("old", "old", "old"))
-    proof.prepare()
     assert proof.why_none_won() == "nenhuma versão nova chegou a ser gerada."
 
-    proof.judge(CANDIDATE)
-    proof.judge(TRANSLATED)
-    proof.judge(TRANSLATED + " Seja breve.")
+    duel(proof)
+    duel(proof, TRANSLATED)
+    duel(proof, TRANSLATED + " Seja breve.")
 
-    assert proof.why_none_won(minutes=10) == (
-        "o limite de 10 minutos acabou; 3 versões novas testadas, nenhuma passou na triagem: 2 mudaram o idioma; "
-        "1 não respondeu melhor que a original em pelo menos 2 dos 3 pedidos de exemplo."
+    assert proof.why_none_won(minutes=30) == (
+        "o limite de 30 minutos acabou; 3 versões novas testadas, nenhuma venceu a original nos ataques: "
+        "2 mudaram o idioma; 1 não respondeu melhor que a original em pelo menos 2 dos 3 ataques."
     )
     assert proof.why_none_won(cancelled=True) == "a otimização foi cancelada."
 
@@ -253,21 +271,11 @@ def test_motivo_em_portugues_soma_as_recusas(prove):
 # ── prova final ──────────────────────────────────────────────────────────────
 
 
-def finalist(prove, agent, **kwargs):
-    proof = prove(agent, **kwargs)
-    assert proof.prepare()
-    assert proof.judge(CANDIDATE).approved
-    agent.ran.clear()
-    agent.compared.clear()
-    return proof
-
-
 def test_final_usa_pedidos_e_respostas_novos_dos_dois_lados_e_julga_nas_duas_ordens(prove):
     agent = Agent("new", "new", "new", final=("new", "new", "new"))
     proof = prove(agent)
-    proof.prepare()
-    proof.judge(CANDIDATE)
-    assert {request for _, request in agent.ran} == set(TRIAGE)  # ninguém viu os reservados
+    duel(proof)
+    assert {request for _, request in agent.ran} == set(ATTACKS)  # ninguém viu os reservados
     agent.ran.clear()
     agent.compared.clear()
     fresh, answer = [], agent.executar
@@ -297,24 +305,23 @@ def test_final_usa_pedidos_e_respostas_novos_dos_dois_lados_e_julga_nas_duas_ord
     ],
 )
 def test_final_so_aprova_com_tres_de_tres_nas_duas_ordens(prove, final, reason):
-    verdict = finalist(prove, Agent("new", "new", "new", final=final)).confirm(CANDIDATE)
+    verdict = prove(Agent(final=final)).confirm(CANDIDATE)
 
     assert not verdict.approved
     assert reason in verdict.note.splitlines()[0]
 
 
 def test_final_com_respostas_iguais_nao_aprova(prove):
-    agent = Agent("new", "new", "new", final=("new", "new", "new"))
-    proof = finalist(prove, agent)
+    agent = Agent(final=("new", "new", "new"))
     agent.executar = lambda skill, pedido: "a mesma resposta"
 
-    assert not proof.confirm(CANDIDATE).approved
+    assert not prove(agent).confirm(CANDIDATE).approved
     assert agent.compared == []
 
 
 def test_final_sem_tempo_nao_aprova(prove):
     left = [5]
-    proof = finalist(prove, Agent("new", "new", "new", final=("new", "new", "new")), time_left=lambda cap: left[0])
+    proof = prove(Agent(final=("new", "new", "new")), time_left=lambda cap: left[0])
     left[0] = 0
 
     verdict = proof.confirm(CANDIDATE)
@@ -326,13 +333,16 @@ def test_final_sem_tempo_nao_aprova(prove):
 def _now(fn, *args):
     """Roda na hora, na mesma thread: com a semente fixa, o sorteio sai sempre igual."""
     future = Future()
-    future.set_result(fn(*args))
+    try:
+        future.set_result(fn(*args))
+    except Exception as e:
+        future.set_exception(e)
     return future
 
 
 @pytest.mark.parametrize("judge", ["always A", "coin"])
 def test_juiz_sem_informacao_so_entrega_o_que_a_sorte_permite(judge):
-    """Cada otimização leva 8 versões à triagem e a melhor à final, como o ``Optimizer``."""
+    """Cada otimização leva 8 versões aos duelos e a melhor à final: a sorte só engana o duelo."""
     rng = random.Random(2026)
     runs, finals, delivered = 2000, 0, 0
 
@@ -346,12 +356,14 @@ def test_juiz_sem_informacao_so_entrega_o_que_a_sorte_permite(judge):
             Blind(), ORIGINAL, submit=_now, time_left=lambda cap: cap, call_timeout=5, rng=random.Random(rng.random())
         )
         proof.prepare()
-        best = max(versions, key=lambda version: proof.judge(version).score)
-        if proof.judge(best).approved:
+        answers = proof.face(ORIGINAL, ATTACKS)
+        verdicts = {version: proof.judge(version, answers) for version in versions}
+        best = max(versions, key=lambda version: verdicts[version].score)
+        if verdicts[best].approved:
             finals += 1
             delivered += proof.confirm(best).approved
 
-    assert finals > 0.99 * runs  # só a triagem deixaria passar quase sempre
+    assert finals > 0.99 * runs  # só os duelos deixariam passar quase sempre
     if judge == "always A":
         assert delivered == 0
     else:  # limite teórico: (1/4)^3 = 1/64 = 1,56%; 3 desvios-padrão de folga

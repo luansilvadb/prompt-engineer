@@ -9,8 +9,6 @@ from unittest.mock import MagicMock, patch
 import fastapi.testclient
 import pytest
 
-from src.domain.agent_interfaces import VereditoComparacao
-
 try:
     import sentence_transformers
 except ImportError:
@@ -51,59 +49,6 @@ def mock_heavy_evaluators():
     with patch('src.evaluators.semantic.SentenceTransformer') as model:
         model.return_value.encode.side_effect = mock_encode
         yield model
-
-
-class FakeProof:
-    """Prova prática sem LLM: em todo pedido, vence a resposta da versão nova ou, sem ``new_wins``, a da original."""
-
-    def __init__(self, original, new_wins=True):
-        self.original = original
-        self.new_wins = new_wins
-
-    def gerar_pedidos(self, skill, quantidade):
-        return [f"pedido {i}" for i in range(quantidade)]
-
-    def executar(self, skill, pedido):
-        return f"{'original' if skill == self.original else 'nova'}: {pedido}"
-
-    def comparar(self, objetivo, pedido, resposta_a, resposta_b):
-        return VereditoComparacao("A" if resposta_a.startswith("nova") == self.new_wins else "B", "motivo do juiz")
-
-
-@pytest.fixture
-def mock_optimizer_factory(mock_heavy_evaluators):
-    """Cria um ``Optimizer`` com todas as dependências falsas. A prova já tem os pedidos e aprova qualquer versão."""
-    from src.domain.config import MCTSConfig
-    from src.experience_store import SqliteExperienceStore
-    from src.mutation_strategies.bandit import MutationBandit
-    from src.mutation_strategies.registry import StrategyRegistry
-    from src.optimizer import Optimizer
-
-    def _create_optimizer(skill_original: str = "Test", **overrides):
-        emitter = MagicMock()
-        emitter.is_cancelled.return_value = False
-        parts = {
-            'config': MCTSConfig(
-                max_iterations=100,
-                progressive_alpha=1.0,
-                progressive_c=10.0,
-                value_threshold=0.3,
-                cognitivo_prior_count=2,
-            ),
-            'emitter': emitter,
-            'strategy_discoverer': MagicMock(),
-            'agent': MagicMock(),
-            'agent_cognitivo': MagicMock(),
-            'prova_pratica': FakeProof(skill_original),
-            'experience_store': SqliteExperienceStore(db_path=":memory:"),
-            'bandit': MutationBandit(),
-            'strategy_registry': StrategyRegistry(),
-        }
-        opt = Optimizer(skill_original=skill_original, **parts | overrides)
-        assert opt._proof.prepare()
-        return opt
-
-    return _create_optimizer
 
 
 NOTAS = ["clareza", "formatacao", "robustez", "densidade-informacional", "acionabilidade", "anti-fragilidade"]

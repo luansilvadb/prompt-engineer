@@ -1,60 +1,6 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-from src.domain.mcts import MCTSNode
 from src.drift.runner import _apply_verification_hints
-
-
-# =============================================================
-# BUG-1: Fallback retorna pai em vez de criar filho identico
-# =============================================================
-def test_bug1_fallback_returns_leaf_not_useless_child(mock_optimizer_factory):
-    """
-    BUG-1 CORRIGIDO [optimizer.py L345]: o fallback anterior criava um filho
-    com `leaf.instruction + '\\n '`, identico ao pai apos strip(), desperdicando
-    1 avaliacao LLM. Apos a correcao, _expand_node retorna o proprio no pai
-    quando todas as 3 tentativas de mutacao falham.
-
-    Contrato do fix: `returned_node is parent` (sem filho inutil criado).
-    """
-    opt = mock_optimizer_factory(skill_original="Instrucao original de teste.")
-    opt.agent = MagicMock(side_effect=Exception("LLM indisponivel"))
-    opt.agent_cognitivo = MagicMock(side_effect=Exception("LLM indisponivel"))
-    opt.mutation_bandit.select = MagicMock(return_value="default")
-    opt._strategy_registry.get_prompt = MagicMock(return_value="Prompt")
-    opt._strategy_registry.get_name = MagicMock(return_value="default")
-
-    parent = MCTSNode(instruction="Instrucao original de teste.", depth=0)
-    filhos_antes = len(parent.children)
-    result = opt._expand_node(parent)
-
-    # Novo contrato: retorna o proprio pai sem criar filho inutil
-    assert result is parent, (
-        "BUG-1 fix: _expand_node deve retornar o no pai quando todas as tentativas "
-        "falham. Obtido: %s" % repr(result)
-    )
-    assert len(parent.children) == filhos_antes, (
-        "BUG-1 fix: nenhum filho deve ser criado no fallback. "
-        "Filhos antes=%d, depois=%d" % (filhos_antes, len(parent.children))
-    )
-
-
-# =============================================================
-# BUG-2 CORRIGIDO: Token count cumulativo entre iteracoes
-# =============================================================
-def test_bug2_llm_call_count_cumulative_across_iterations(mock_optimizer_factory):
-    """BUG-2 CORRIGIDO: _total_llm_calls acumula entre iteracoes."""
-    opt = mock_optimizer_factory(skill_original="Skill teste")
-    antes = opt._total_llm_calls
-
-    for _ in range(3):
-        opt._count_llm_call()
-    opt._emit_cost_event(iteration=0)
-
-    for _ in range(2):
-        opt._count_llm_call()
-    opt._emit_cost_event(iteration=1)
-
-    assert opt._total_llm_calls - antes == 5
 
 
 # =============================================================

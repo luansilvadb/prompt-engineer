@@ -16,7 +16,7 @@ from sse_starlette.sse import EventSourceResponse
 import src.store as job_store
 from src.config import _get_env_path, check_address, check_request
 from src.context_audit import audit_context_heuristics
-from src.domain.config import load_mcts_config
+from src.domain.config import MCTSConfig, load_mcts_config
 from src.drift.cache import load_drift_cache
 from src.drift.golden import GoldenSet
 from src.infrastructure.container import get_container
@@ -28,7 +28,7 @@ from src.teleprompter import compilar_avaliador
 router = APIRouter(prefix="/api", tags=["Jobs"])
 limiter = Limiter(key_func=get_remote_address)
 
-_SECONDS_PER_ITERATION = 210  # duas chamadas de até 90 s e 30 s de folga
+_SLACK_S = 300  # para preparar o modelo e para as chamadas que já estavam em curso quando o tempo acabou
 _HEARTBEAT_S = 15
 _POLL_S = 0.1
 _ENV_PATH = _get_env_path()
@@ -36,11 +36,12 @@ _ENV_KEYS = {"modelName": "MODEL_NAME", "modelPrefix": "MODEL_PREFIX", "apiBase"
 
 
 def _max_job_duration() -> int:
-    """Segundos que a tela acompanha um job: 10 minutos ou mais e, com a configuração inválida, 30."""
+    """Segundos que a tela acompanha um job: o teto da otimização, ou o padrão se a configuração for inválida, e a folga."""
     try:
-        return max(load_mcts_config().max_iterations * _SECONDS_PER_ITERATION, 600)
+        config = load_mcts_config()
     except ValueError:
-        return 30 * 60
+        config = MCTSConfig()
+    return config.total_timeout_s + _SLACK_S
 
 
 MAX_JOB_DURATION_SECONDS = _max_job_duration()

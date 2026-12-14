@@ -34,7 +34,7 @@ function createHelpOverlay() {
         <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
           <div class="shortcut-row">
             <kbd class="shortcut-key">Ctrl</kbd> + <kbd class="shortcut-key">Enter</kbd>
-            <span>Iniciar otimização MCTS</span>
+            <span>Iniciar otimização</span>
           </div>
           <div class="shortcut-row">
             <kbd class="shortcut-key">Ctrl</kbd> + <kbd class="shortcut-key">S</kbd>

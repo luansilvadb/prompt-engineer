@@ -378,8 +378,9 @@ def _sentence_transformers():
 
 KINDS = {
     "pedidos": "pedidos",
+    "ataques": "ataques",
+    "ideias": "ideias",
     "nova_instrucao": "reescrita",
-    "nome_estrategia": "descoberta",
     "vencedora": "juiz",
     "defeitos_encontrados": "nota_b",
     "manteve_regras_criticas": "nota_a",

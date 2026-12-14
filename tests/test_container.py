@@ -11,13 +11,6 @@ def test_container_initialization(mock_check_compiled_judge):
 
     assert container.get_experience_store() is container.get_experience_store()
     parts = container.optimizer_parts()
-    assert set(parts) == {
-        'config', 'strategy_discoverer', 'agent', 'agent_cognitivo', 'prova_pratica', 'experience_store', 'bandit',
-        'strategy_registry',
-    }
+    assert set(parts) == {'config', 'evolucao', 'prova_pratica', 'experience_store'}
     assert None not in parts.values()
-    # Cada otimização tem o bandit e as estratégias dela; o histórico é um só.
-    other = container.optimizer_parts()
-    assert other['bandit'] is not parts['bandit']
-    assert other['strategy_registry'] is not parts['strategy_registry']
-    assert other['experience_store'] is parts['experience_store']
+    assert container.optimizer_parts()['experience_store'] is parts['experience_store']  # o histórico é um só

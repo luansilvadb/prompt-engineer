@@ -2,9 +2,9 @@
 
     python -m tests.reference.record PASTA [filtro] [--inteiro]
 
-``tests/reference/data`` é a gravação do código de antes do enxugamento. Não grave por cima dela: o código
-novo é que tem de sair igual (``tests/test_reference.py``). Os sorteios guardam só o resumo (sha256) da
-gravação; ``--inteiro`` guarda também o conteúdo, para achar a diferença.
+``tests/reference/data`` é a gravação com que ``tests/test_reference.py`` compara o código de agora. Só grave por
+cima dela quando a mudança de comportamento for de propósito, em uma pasta vazia, para não sobrar caso antigo.
+Os sorteios guardam só o resumo (sha256) da gravação; ``--inteiro`` guarda também o conteúdo, para achar a diferença.
 """
 
 import hashlib
@@ -154,12 +154,6 @@ class Recorder:
             for case in scenarios.HTTP:
                 self._record("http", case, client)
             digests |= {c.name: self._draw(c, client) for c in draws if not c.command and self._wants(c.name)}
-            for case in scenarios.LATER_APP:
-                self._record("app", case, client)
-            for case in scenarios.LATER_HTTP:
-                self._record("http", case, client)
-            later = [scenarios.drawn_composed(seed) for seed in scenarios.COMPOSED_DRAWS]
-            digests |= {case.name: self._draw(case, client) for case in later if self._wants(case.name)}
         if self._wants("regras"):
             self._record_rules()
         if self._wants("notas"):
@@ -186,9 +180,8 @@ class Recorder:
         from tests.reference import scenarios
 
         folder = self._home / case.name
-        for name, place in [("golden_set", "golden"), ("discovered_strategies", "strategies")]:
-            (folder / "src/outputs" / place).mkdir(parents=True)
-            shutil.copy(HERE / "inputs" / f"{name}.json", folder / "src/outputs" / place)
+        (folder / "src/outputs/golden").mkdir(parents=True)
+        shutil.copy(HERE / "inputs/golden_set.json", folder / "src/outputs/golden")
         os.chdir(folder)
         os.environ.clear()
         os.environ.update(self._environment | {k: str(v) for k, v in case.config.items()})

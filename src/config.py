@@ -70,12 +70,10 @@ def _resolve_model_name(model_name: str | None = None, model_prefix: str | None 
 
 
 def _apply_model_quirks(model_name: str, kwargs: dict) -> None:
+    kwargs["timeout"] = 120
     if "gemma-4" in model_name.lower():
         kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
         kwargs["max_tokens"] = 16384
-        kwargs["timeout"] = 120
-    else:
-        kwargs["timeout"] = 90
 
 
 def setup(model_name=None, model_prefix=None, api_base=None, api_key=None):

@@ -1,4 +1,4 @@
-"""Avaliadores: prova prática, checagem de regras e estimativa de valor."""
+"""Avaliadores: prova prática e checagem de regras."""
 
 from src.evaluators.preservation import PreservationResult, check_preservation
 from src.evaluators.semantic import get_embedder

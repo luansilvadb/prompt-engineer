@@ -221,7 +221,7 @@ historyVm.addEventListener('jobDetailsLoaded', (e) => {
         },
     }));
 
-    // 2. Restaurar Árvore MCTS
+    // 2. Restaurar a árvore
     treeVm.clearTree();
     if (job.mcts_nodes && Array.isArray(job.mcts_nodes)) {
         job.mcts_nodes.forEach(n => treeVm.addNode(n));
@@ -238,6 +238,7 @@ historyVm.addEventListener('jobDetailsLoaded', (e) => {
     // 4. Restaurar inputs visuais e painéis
     stateOriginalSkill = job.original_skill || '';
     el.originalSkillInput.value = stateOriginalSkill;
+    el.improveInput.value = job.regras_adicionais || '';
 
     el.welcomePanel.style.display = 'none';
     el.progressPanel.style.display = 'flex';
@@ -290,7 +291,7 @@ historyVm.addEventListener('jobDetailsLoaded', (e) => {
     updateStatus(job.status, job.status === 'completed' ? 'Concluído' : job.status);
 });
 
-// ── Iniciar Otimização MCTS ─────────────────────────────────────────────────
+// ── Iniciar Otimização ──────────────────────────────────────────────────────
 el.btnStartOpt.addEventListener('click', async () => {
     if (el.btnStartOpt.disabled) return;
 
@@ -305,8 +306,10 @@ el.btnStartOpt.addEventListener('click', async () => {
     setUIRunning(true);
     updateStatus('running', 'Iniciando...');
 
+    const improvement = el.improveInput.value.trim();
     const payload = {
         skillOriginal: skill,
+        regrasAdicionais: improvement ? [improvement] : null,
         modelName: configVm.modelName || null,
         modelPrefix: configVm.modelPrefix || null,
         apiBase: configVm.apiBase || null,
@@ -329,7 +332,7 @@ el.btnStartOpt.addEventListener('click', async () => {
         const data = await res.json();
         currentJobId = data.job_id;
 
-        showToast('Otimização MCTS iniciada!', 'success');
+        showToast('Otimização iniciada!', 'success');
 
         activeEventSource = connectSSE(
             currentJobId,

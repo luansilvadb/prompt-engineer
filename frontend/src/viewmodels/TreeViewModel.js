@@ -41,7 +41,7 @@ export class TreeViewModel extends ViewModelBase {
     getStats() {
         return {
             nodeCount: Object.keys(this.mctsNodes).length,
-            dagHits: 0, // será populado pelo backend via SSE futuramente
+            dagHits: Object.values(this.mctsNodes).filter(n => n.visits > 1 && n.parent_id).length,
             bestScore: this.bestScore,
         };
     }

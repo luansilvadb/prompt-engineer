@@ -110,8 +110,7 @@ export class TreeView {
             const { node, nodeCount } = e.detail;
             el.mctsNodeCount.textContent = nodeCount;
             if (el.mctsDagHits) {
-                const dagHits = Object.values(this.vm.mctsNodes).filter(n => n.visits > 1 && n.parent_id).length;
-                el.mctsDagHits.textContent = dagHits;
+                el.mctsDagHits.textContent = this.vm.getStats().dagHits;
             }
             this.addNodeDOM(node);
         });

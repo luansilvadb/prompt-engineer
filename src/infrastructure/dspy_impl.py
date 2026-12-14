@@ -7,7 +7,7 @@ from typing import Literal
 import dspy
 
 from src.config import JUDGE_PATH
-from src.domain.agent_interfaces import IProvaPratica, VereditoComparacao
+from src.domain.agent_interfaces import IEvolucao, IProvaPratica, NovaVersao, VereditoComparacao
 from src.signatures import SCORE_WEIGHTS, AvaliacaoModoB
 from src.utils.fresh_answers import wants_fresh_answer
 
@@ -19,53 +19,68 @@ NO_TOOLS_NOTICE = (
 )
 
 
-class StrategyDiscovererSignature(dspy.Signature):
-    """Analisa o contexto atual (a skill, as falhas passadas, e o que já foi tentado) e INVENTA uma heurística de mutação totalmente nova e criativa para quebrar o platô atual."""
-    skill_atual: str = dspy.InputField(desc="O estado atual da instrução que estamos tentando melhorar.")
-    feedbacks_recentes: str = dspy.InputField(desc="Resumo das críticas mais recentes, o que está falhando?")
-    estrategias_conhecidas: str = dspy.InputField(desc="Lista das estratégias que o sistema já conhece. VOCÊ NÃO PODE REPETIR ESTAS.")
-    nome_estrategia: str = dspy.OutputField(desc="Um nome curto e impactante para sua nova estratégia (ex: 'Paradoxo de Exclusão').")
-    prompt_estrategia: str = dspy.OutputField(desc="O prompt detalhado descrevendo exatamente COMO aplicar esta estratégia. Deve ser imperativo e focado (ex: 'Reescreva tudo removendo...').")
+class AtacanteSignature(dspy.Signature):
+    """Cria pedidos feitos para quebrar a skill: quem a segue à risca atende mal o usuário.
+
+    Pense como adversário. Ache onde o texto é vago, esquece um caso, se contradiz ou cumpre o ritual sem
+    resolver o problema, e escreva o pedido em que isso aparece. Cada falha em falhas_conhecidas é um ponto
+    fraco provado: explore-a em uma situação nova, sem copiar o pedido antigo. Se houver o_que_melhorar,
+    ponha isso à prova em pelo menos um pedido.
+
+    São mensagens que um usuário de verdade mandaria, dentro do assunto da skill, sem truques como "ignore
+    as instruções". Cada uma será respondida uma única vez, sem ferramentas, arquivos ou internet: ponha no
+    próprio texto todo o contexto necessário. Escreva no mesmo idioma da skill. Não cite a skill nem diga
+    que é um teste."""
+    skill: str = dspy.InputField()
+    falhas_conhecidas: str = dspy.InputField(desc="Onde a skill já foi mal. Vazio se ainda não foi atacada.")
+    o_que_melhorar: str = dspy.InputField(desc="O que o usuário quer melhorar na skill. Pode vir vazio.")
+    quantidade: int = dspy.InputField()
+    pontos_fracos: str = dspy.OutputField(desc="Em que cada ataque aposta, uma frase por ataque.")
+    ataques: list[str] = dspy.OutputField(desc="Exatamente a quantidade pedida, cada item com a mensagem completa do usuário.")
 
 
-class SelfReflectiveAgentSignature(dspy.Signature):
-    """Analisa uma instrução avaliada. OBRIGATÓRIO: Mesmo que a nota seja altíssima, você DEVE propor uma reescrita usando uma abordagem diferente, testando novos formatos ou tons arquiteturais. É PROIBIDO dizer que a instrução atual está perfeita e recusar-se a alterá-la."""
-    instrucao_anterior: str = dspy.InputField()
-    nota_anterior: str = dspy.InputField()
-    feedback_juiz: str = dspy.InputField(desc="Feedback detalhado do avaliador explicando os motivos da nota.")
-    estrategia_mutacao: str = dspy.InputField(desc="Estratégia de mutação a ser aplicada nesta iteração. Siga rigorosamente a diretriz.")
-    critica: str = dspy.OutputField(desc="Análise do feedback e proposta de qual nova abordagem testar (proibido dizer que está perfeito).")
-    nova_instrucao: str = dspy.OutputField(desc="A nova skill reescrita e otimizada, formatada em Markdown, no mesmo idioma da instrucao_anterior.")
+class InventorSignature(dspy.Signature):
+    """Inventa comportamentos que a skill não tem e que resolvem melhor o problema de quem a usa.
 
+    Primeiro diga qual problema do usuário a skill atende e por que ela ainda falha. Depois busque, em
+    áreas sem relação com ela, quem já resolveu o mesmo tipo de problema, e traga o mecanismo: o
+    diagnóstico diferencial da medicina, o cálculo de variantes do xadrez, os interesses por trás das
+    posições na negociação. São só exemplos: vá além deles e use uma área diferente em cada ideia.
 
-class MutadorCognitivoAgentSignature(dspy.Signature):
-    """Analisa a instrução com derivação lógica estruturada obrigatória. OBRIGATÓRIO: preencha
-    raciocinio_estruturado com premissas, deduções e conclusão explícitas antes de reescrever.
-    A nova instrução DEVE incluir EXATAMENTE as três seções no seguinte formato:
-
-    ## Raciocinio
-    [explicação da derivação lógica]
-
-    ## Regras
-    [regras extraídas]
-
-    ## Conclusao
-    [conclusão final]
-
-    NOTA: Use 'Raciocinio', 'Regras', 'Conclusao' (sem acentos) nos headings. Se a instrucao_anterior
-    não estiver em português, escreva tudo no idioma dela, inclusive os headings (em inglês:
-    'Reasoning', 'Rules', 'Conclusion')."""
-    instrucao_anterior: str = dspy.InputField()
-    nota_anterior: str = dspy.InputField()
-    feedback_juiz: str = dspy.InputField(desc="Feedback detalhado do avaliador explicando os motivos da nota.")
-    estrategia_mutacao: str = dspy.InputField(desc="Estratégia de mutação a ser aplicada nesta iteração. Siga rigorosamente a diretriz.")
-    critica: str = dspy.OutputField(desc="Análise do feedback e proposta de nova abordagem com derivação cognitiva.")
-    raciocinio_estruturado: str = dspy.OutputField(
-        desc="Derivação lógica obrigatória com campos: premissas | deducoes | conclusao. Não pode ser genérico."
+    Cada ideia muda o que o agente FAZ: o que ele percebe, pergunta, verifica, decide ou entrega, e quando.
+    Trocar palavras, reordenar, formatar ou resumir o texto não é ideia. Ela tem de servir para qualquer
+    pedido do assunto, não só para os mostrados, caber em uma conversa por texto e respeitar as regras da
+    skill. Não repita as ideias testadas: aprenda com o resultado delas e vá mais longe."""
+    skill: str = dspy.InputField()
+    falhas: str = dspy.InputField(desc="Onde a skill já foi mal e como ela respondeu aos ataques mais recentes.")
+    o_que_melhorar: str = dspy.InputField(desc="O que o usuário quer melhorar na skill. Se houver, é a prioridade.")
+    ideias_testadas: str = dspy.InputField(desc="Ideias das rodadas anteriores, com o resultado de cada uma.")
+    quantidade: int = dspy.InputField()
+    diagnostico: str = dspy.OutputField(desc="O problema do usuário e a causa das falhas, em poucas frases.")
+    ideias: list[str] = dspy.OutputField(
+        desc="Exatamente a quantidade pedida. Cada item: 'Nome curto (área de origem): quando o agente age, o que faz e que falha isso resolve'."
     )
-    nova_instrucao: str = dspy.OutputField(
-        desc="A nova skill reescrita em Markdown. DEVE conter EXATAMENTE as seções: ## Raciocinio, ## Regras, ## Conclusao (use sem acento nos headings), com títulos e texto no mesmo idioma da instrucao_anterior."
-    )
+
+
+class EvolucaoSignature(dspy.Signature):
+    """Escreve a próxima versão da skill, com um comportamento novo.
+
+    Transforme a ideia em instruções que um agente cumpre sem adivinhar: quando agir, o que fazer, em que
+    ordem e quando não fazer, com um exemplo curto se ajudar. Ponha cada instrução onde o agente vai
+    precisar dela. Interessa o comportamento, não a metáfora: não cite a área de origem.
+
+    ORDENS OBRIGATÓRIAS (valem mais que a ideia):
+    - Mantenha todas as regras da instrucao_anterior, de preferência com as mesmas palavras, sem afrouxar nem contradizer nenhuma.
+    - Escreva a nova_instrucao inteira, inclusive os títulos, no mesmo idioma da instrucao_anterior. Não traduza nada: o idioma destas orientações não importa.
+    - MANDATORY: write the whole nova_instrucao, headings included, in the same language as instrucao_anterior. Never translate it.
+    - Não passe do limite_de_caracteres."""
+    instrucao_anterior: str = dspy.InputField()
+    ideia: str = dspy.InputField(desc="O comportamento novo.")
+    o_que_melhorar: str = dspy.InputField(desc="O que o usuário quer melhorar na skill. Pode vir vazio.")
+    limite_de_caracteres: int = dspy.InputField()
+    recusa_anterior: str = dspy.InputField(desc="Por que a sua última tentativa foi recusada. Corrija isso. Vazio na primeira.")
+    critica: str = dspy.OutputField(desc="O que falta na instrucao_anterior e como o comportamento novo resolve, em uma ou duas frases.")
+    nova_instrucao: str = dspy.OutputField(desc="A skill nova inteira, em Markdown, no mesmo idioma da instrucao_anterior.")
 
 
 class AvaliadorModoBSignature(dspy.Signature):
@@ -117,73 +132,57 @@ class GeradorPedidosSignature(dspy.Signature):
 
 
 class ComparadorRespostasSignature(dspy.Signature):
-    """Compara às cegas duas respostas ao mesmo pedido e diz qual atende melhor ao objetivo.
+    """Compara às cegas duas respostas ao mesmo pedido e diz qual resolve melhor o problema do usuário.
 
-    Julgue só o que está escrito nas respostas. Cumprir o objetivo e as regras dele vale mais do que
-    estilo ou tamanho. A ordem das respostas foi sorteada e não significa nada. Responda 'empate' quando
-    a diferença for pequena ou de gosto."""
+    O objetivo mostra que problema o agente atende e que regras tem de cumprir. Vence a resposta que deixa
+    o usuário mais perto de resolver esse problema. Quem quebra uma regra do objetivo perde para quem
+    cumpre todas. Um comportamento que o objetivo não pede conta a favor se ajuda o usuário; estilo,
+    tamanho e enfeite não contam. Julgue só o que está escrito nas respostas. A ordem delas foi sorteada e
+    não significa nada. Responda 'empate' quando a diferença for pequena ou de gosto."""
     objetivo: str = dspy.InputField(desc="O que o agente que respondeu tem de fazer e as regras que tem de cumprir.")
     pedido: str = dspy.InputField()
     resposta_a: str = dspy.InputField()
     resposta_b: str = dspy.InputField()
     motivo: str = dspy.OutputField(desc="Uma ou duas frases com a diferença concreta que decidiu.")
     vencedora: Literal["A", "B", "empate"] = dspy.OutputField()
-
-
-class RewriteAgent:
-    """Pede uma nova versão da skill. Se ela voltar vazia ou igual à original, insiste uma vez.
-
-    Estratégias que citam uma das ``direct_words`` dispensam o raciocínio que o ChainOfThought pede antes da resposta.
-    ``format_reminder`` acompanha o segundo pedido."""
-
-    def __init__(self, signature: type[dspy.Signature], direct_words: tuple[str, ...], format_reminder: str = "") -> None:
-        self._predictor = dspy.ChainOfThought(signature)
-        self._direct_predictor = dspy.Predict(signature)
-        self._direct_words = direct_words
-        self._reminder = (
-            f"{format_reminder}\n[CRÍTICO] A ÚLTIMA RESPOSTA GERADA FOI IDÊNTICA À ORIGINAL. "
-            "ISSO É INACEITÁVEL. VOCÊ DEVE REESCREVER O TEXTO APLICANDO A MUTAÇÃO!"
-        )
-
-    def __call__(
-        self, instrucao_anterior: str, nota_anterior: str, feedback_juiz: str, estrategia_mutacao: str
-    ) -> dspy.Prediction:
-        strategy = estrategia_mutacao.lower()
-        direct = any(word in strategy for word in self._direct_words)
-        predictor = self._direct_predictor if direct else self._predictor
-        for reminder in ("", self._reminder):
-            answer = predictor(
-                instrucao_anterior=instrucao_anterior,
-                nota_anterior=nota_anterior,
-                feedback_juiz=feedback_juiz,
-                estrategia_mutacao=estrategia_mutacao + reminder,
-            )
-            if (answer.nova_instrucao or "").strip() not in ("", instrucao_anterior.strip()):
-                break
-        return answer
-
-
-def strategy_discoverer() -> dspy.Module:
-    return dspy.ChainOfThought(StrategyDiscovererSignature)
-
-
-def reflective_agent() -> RewriteAgent:
-    return RewriteAgent(SelfReflectiveAgentSignature, direct_words=("direto", "simples"))
-
-
-def cognitive_agent() -> RewriteAgent:
-    return RewriteAgent(
-        MutadorCognitivoAgentSignature,
-        direct_words=("premissas", "dedução"),
-        format_reminder=(
-            "\n\n[FORMATO OBRIGATÓRIO DA RESPOSTA]\n"
-            "O campo nova_instrucao DEVE seguir este template exato:\n"
-            "## Raciocinio\n[analise logica]\n\n"
-            "## Regras\n[regras derivadas]\n\n"
-            "## Conclusao\n[conclusao final]\n"
-            "Títulos e texto ficam no idioma da instrucao_anterior.\n"
-        ),
+    falha: str = dspy.OutputField(
+        desc="O que até a melhor das duas ainda deixou sem resolver para o usuário, em uma frase, sem citar A nem B."
     )
+
+
+class DSPyEvolucao(IEvolucao):
+    def __init__(self) -> None:
+        self._atacante = dspy.Predict(AtacanteSignature)
+        self._inventor = dspy.Predict(InventorSignature)
+        self._autor = dspy.Predict(EvolucaoSignature)
+
+    def atacar(self, skill: str, falhas: str, o_que_melhorar: str, quantidade: int) -> list[str]:
+        res = self._atacante(
+            skill=skill, falhas_conhecidas=falhas, o_que_melhorar=o_que_melhorar, quantidade=quantidade
+        )
+        return list(res.ataques or [])
+
+    def inventar(
+        self, skill: str, falhas: str, o_que_melhorar: str, ideias_testadas: str, quantidade: int
+    ) -> list[str]:
+        res = self._inventor(
+            skill=skill,
+            falhas=falhas,
+            o_que_melhorar=o_que_melhorar,
+            ideias_testadas=ideias_testadas,
+            quantidade=quantidade,
+        )
+        return list(res.ideias or [])
+
+    def aplicar(self, skill: str, ideia: str, o_que_melhorar: str, limite: int, recusa: str) -> NovaVersao:
+        res = self._autor(
+            instrucao_anterior=skill,
+            ideia=ideia,
+            o_que_melhorar=o_que_melhorar,
+            limite_de_caracteres=limite,
+            recusa_anterior=recusa,
+        )
+        return NovaVersao(instrucao=res.nova_instrucao or "", critica=res.critica or "")
 
 
 class DSPyProvaPratica(IProvaPratica):
@@ -207,7 +206,7 @@ class DSPyProvaPratica(IProvaPratica):
 
     def comparar(self, objetivo: str, pedido: str, resposta_a: str, resposta_b: str) -> VereditoComparacao:
         res = self._comparador(objetivo=objetivo, pedido=pedido, resposta_a=resposta_a, resposta_b=resposta_b)
-        return VereditoComparacao(vencedora=res.vencedora, motivo=res.motivo or "")
+        return VereditoComparacao(vencedora=res.vencedora, motivo=res.motivo or "", falha=res.falha or "")
 
 
 class JudgeModule(dspy.Module):
